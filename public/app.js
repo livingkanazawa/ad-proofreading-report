@@ -1,0 +1,56 @@
+'use strict';
+// 外部入力を画面用の共通形式に変換する境界。将来のAPI入力もここを利用できる。
+const pick = (obj, keys, fallback = '') => { for (const key of keys) if (obj[key] !== undefined && obj[key] !== null) return obj[key]; return fallback; };
+const textValue = value => Array.isArray(value) ? value.map(textValue).join('\n') : typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
+function normalizeReport(raw) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('JSONのトップレベルはオブジェクトにしてください。');
+  const items = pick(raw, ['items','findings','issues','指摘事項'], null);
+  if (!Array.isArray(items)) throw new Error('指摘事項の配列（items）が見つかりません。READMEとサンプルJSONを確認してください。');
+  if (items.some(item => !item || typeof item !== 'object' || Array.isArray(item))) throw new Error('指摘事項はオブジェクトの配列にしてください。');
+  return {
+    projectName: textValue(pick(raw,['projectName','project_name','案件名'],'名称未設定')),
+    originalFilename: textValue(pick(raw,['originalFilename','original_filename','元原稿ファイル名'],'未設定')),
+    reviewedAt: textValue(pick(raw,['reviewedAt','reviewed_at','校閲日時'],'未設定')),
+    summary: textValue(pick(raw,['summary','サマリー'],'記載なし')),
+    passed: pick(raw,['passedItems','passed_items','問題なかった主な項目'],[]),
+    verdict: textValue(pick(raw,['finalVerdict','final_verdict','最終判定'],'記載なし')),
+    items: items.map(item => ({
+      category:textValue(pick(item,['category','分類'],'未設定')),
+      severity:textValue(pick(item,['severity','importance','重要度'],'未設定')),
+      location:textValue(pick(item,['location','指摘箇所'],'記載なし')),
+      original:textValue(pick(item,['original','原文'],'記載なし')),
+      problem:textValue(pick(item,['problem','問題点'],'記載なし')),
+      suggestion:textValue(pick(item,['suggestion','修正候補'],'記載なし')),
+      reason:textValue(pick(item,['reason','理由・根拠'],'記載なし')),
+      status:textValue(pick(item,['status','ステータス'],'未修正'))
+    }))
+  };
+}
+const $ = id => document.getElementById(id);
+const set = (id, value) => { $(id).textContent = value; };
+function severityClass(value) { if (['高','要修正','high'].includes(value.toLowerCase())) return 'high'; if (['要確認','中','medium','check'].includes(value.toLowerCase())) return 'check'; if (['問題なし','低','ok','low'].includes(value.toLowerCase())) return 'ok'; return 'neutral'; }
+function element(tag, className, value) { const node=document.createElement(tag); if (className) node.className=className; if (value !== undefined) node.textContent=value; return node; }
+function field(label, value, className='') { const node=element('div',className); node.append(element('div','field-label',label),element('div','field-text',value)); return node; }
+function renderReport(report, filename) {
+  set('project-name',report.projectName); set('original-filename',report.originalFilename); set('filename',filename); set('review-date',report.reviewedAt); set('summary',report.summary); set('verdict',report.verdict);
+  set('high-count',report.items.filter(i=>severityClass(i.severity)==='high').length); set('check-count',report.items.filter(i=>severityClass(i.severity)==='check').length); set('total-count',report.items.length); set('items-count',`（${report.items.length}件）`);
+  const cards=$('cards'); cards.replaceChildren();
+  report.items.forEach((item,index)=>{
+    const card=element('article','card'); const head=element('div','card-head');
+    const status=element('select','status'); status.setAttribute('aria-label',`指摘 ${index+1} のステータス`);
+    ['未修正','修正済','要確認'].forEach(value=>{const option=element('option','',value); option.value=value; status.append(option);});
+    status.value=['未修正','修正済','要確認'].includes(item.status)?item.status:'未修正'; const printStatus=element('span','print-status',`対応状況：${status.value}`); status.addEventListener('change',()=>{item.status=status.value; printStatus.textContent=`対応状況：${status.value}`;});
+    head.append(element('span','card-number',String(index+1).padStart(2,'0')),element('span','category',item.category),element('span',`badge ${severityClass(item.severity)}`,item.severity),status,printStatus);
+    const body=element('div','card-body'); const location=field('指摘箇所',item.location,'location'); const compare=element('div','compare'); compare.append(field('原文',item.original,'original'),field('修正候補',item.suggestion,'suggestion')); const details=element('div','details'); details.append(field('問題点',item.problem),field('理由・根拠',item.reason)); body.append(location,compare,details); card.append(head,body); cards.append(card);
+  });
+  if (!report.items.length) cards.append(element('p','message','指摘事項はありません。'));
+  const passed=$('passed'); passed.replaceChildren(); const entries=Array.isArray(report.passed)?report.passed:[report.passed]; const filtered=entries.map(textValue).filter(Boolean); if(filtered.length){const ul=element('ul'); filtered.forEach(entry=>ul.append(element('li','',entry))); passed.append(ul);}else passed.append(element('p','','記載なし'));
+  $('report').hidden=false;
+}
+async function loadFile(file) {
+  if (!file) return;
+  try { if (!file.name.toLowerCase().endsWith('.json')) throw new Error('JSONファイル（.json）を選択してください。'); if(file.size>10*1024*1024) throw new Error('ファイルサイズは10MB以下にしてください。'); const raw=JSON.parse((await file.text()).replace(/^\uFEFF/,'')); const report=normalizeReport(raw); renderReport(report,file.name); $('message').className='message'; set('message',`${file.name} を読み込みました。ファイルはブラウザ内で処理されます。`); } catch(error) { $('message').className='message error'; set('message',error instanceof SyntaxError?'JSONの形式が正しくありません。ファイルの内容を確認してください。':error.message); }
+}
+$('file').addEventListener('change',event=>{loadFile(event.target.files[0]); event.target.value='';});
+const dropzone=$('dropzone'); ['dragenter','dragover'].forEach(type=>dropzone.addEventListener(type,event=>{event.preventDefault();dropzone.classList.add('dragging');})); ['dragleave','drop'].forEach(type=>dropzone.addEventListener(type,event=>{event.preventDefault();dropzone.classList.remove('dragging');})); dropzone.addEventListener('drop',event=>loadFile(event.dataTransfer.files[0]));
+$('print').addEventListener('click',()=>window.print());

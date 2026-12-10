@@ -1,0 +1,1 @@
+{"name":"ad-proofreading-report","version":"1.0.0","private":true,"description":"広告校閲結果を表示・印刷するアプリ","scripts":{"start":"node server.js"},"engines":{"node":">=18"},"dependencies":{"express":"^4.21.2"}}
