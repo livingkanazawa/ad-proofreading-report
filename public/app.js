@@ -54,3 +54,16 @@ async function loadFile(file) {
 $('file').addEventListener('change',event=>{loadFile(event.target.files[0]); event.target.value='';});
 const dropzone=$('dropzone'); ['dragenter','dragover'].forEach(type=>dropzone.addEventListener(type,event=>{event.preventDefault();dropzone.classList.add('dragging');})); ['dragleave','drop'].forEach(type=>dropzone.addEventListener(type,event=>{event.preventDefault();dropzone.classList.remove('dragging');})); dropzone.addEventListener('drop',event=>loadFile(event.dataTransfer.files[0]));
 $('print').addEventListener('click',()=>window.print());
+async function loadSavedReport() {
+  const match = /^\/reports\/([0-9a-f-]+)\/?$/i.exec(location.pathname);
+  if (!match) return;
+  set('message', '保存済みレポートを読み込んでいます…');
+  try {
+    const response = await fetch(`/api/reports/${encodeURIComponent(match[1])}`, { cache: 'no-store' });
+    if (!response.ok) throw new Error(response.status === 404 ? 'レポートが見つかりません。' : 'レポートを読み込めませんでした。時間をおいて再度お試しください。');
+    const raw = await response.json();
+    renderReport(normalizeReport(raw), 'APIから登録');
+    set('message', '保存済みレポートを表示しています。対応状況の変更は保存されません。');
+  } catch (error) { $('message').className='message error'; set('message',error.message || 'レポートを読み込めませんでした。'); }
+}
+loadSavedReport();

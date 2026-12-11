@@ -1,6 +1,78 @@
+'use strict';
 const express = require('express');
 const path = require('path');
+const crypto = require('crypto');
 const app = express();
+app.disable('x-powered-by');
+app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
+const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+function authorized(req) {
+  const expected = process.env.REPORT_API_KEY;
+  if (!expected) return false;
+  const match = /^Bearer (.+)$/.exec(req.get('Authorization') || '');
+  if (!match) return false;
+  const actualHash = crypto.createHash('sha256').update(match[1]).digest();
+  const expectedHash = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(actualHash, expectedHash);
+}
+function validReport(data) {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
+  const items = data.items ?? data.findings ?? data.issues ?? data['指摘事項'];
+  return Array.isArray(items) && items.every(item => item && typeof item === 'object' && !Array.isArray(item));
+}
+async function supabaseRequest(query, options = {}) {
+  const url = process.env.SUPABASE_URL;
+  const key = process.env.SUPABASE_SECRET_KEY;
+  if (!url || !key) throw new Error('Supabase is not configured');
+  const response = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/reports${query}`, {
+    ...options,
+    headers: { apikey: key, 'Content-Type': 'application/json', ...options.headers },
+    signal: AbortSignal.timeout(15000)
+  });
+  if (!response.ok) throw new Error(`Supabase request failed (${response.status})`);
+  return response.status === 204 ? null : response.json();
+}
+app.post('/api/reports', (req, res, next) => {
+  if (!process.env.REPORT_API_KEY) return res.status(503).json({ error: 'API authentication is not configured.' });
+  if (!authorized(req)) return res.status(401).json({ error: 'Invalid or missing API key.' });
+  next();
+}, express.json({ limit: '10mb' }), async (req, res) => {
+  if (!validReport(req.body)) return res.status(400).json({ error: 'Expected a JSON object with an items array of objects.' });
+  const id = crypto.randomUUID();
+  try {
+    await supabaseRequest('', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, report: req.body }) });
+    const reportUrl = `/reports/${id}`;
+    return res.status(201).location(reportUrl).json({ id, reportUrl });
+  } catch (err) {
+    console.error('Report save failed:', err.message);
+    return res.status(503).json({ error: 'Report storage is unavailable. Check server configuration and try again.' });
+  }
+});
+app.get('/api/reports/:id', async (req, res) => {
+  if (!uuidPattern.test(req.params.id)) return res.status(404).json({ error: 'Report not found.' });
+  try {
+    const rows = await supabaseRequest(`?id=eq.${req.params.id}&select=report&limit=1`);
+    if (!rows.length) return res.status(404).json({ error: 'Report not found.' });
+    return res.json(rows[0].report);
+  } catch (err) {
+    console.error('Report retrieval failed:', err.message);
+    return res.status(503).json({ error: 'Report storage is unavailable. Please try again later.' });
+  }
+});
+app.get('/reports/:id', (req, res) => {
+  if (!uuidPattern.test(req.params.id)) return res.status(404).send('レポートが見つかりません。');
+  res.set('Cache-Control', 'no-store');
+  res.set('Referrer-Policy', 'no-referrer');
+  return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+});
 app.use(express.static(path.join(__dirname, 'public')));
-const port = process.env.PORT || 3000;
-app.listen(port, '0.0.0.0', () => console.log(`広告校閲レポート: http://localhost:${port}`));
+app.use((err, req, res, next) => {
+  if (err.type === 'entity.parse.failed') return res.status(400).json({ error: 'Invalid JSON.' });
+  if (err.type === 'entity.too.large') return res.status(413).json({ error: 'JSON exceeds the 10 MB limit.' });
+  console.error('Request failed'); return res.status(500).json({ error: 'Internal server error.' });
+});
+if (require.main === module) {
+  const port = process.env.PORT || 3000;
+  app.listen(port, '0.0.0.0', () => console.log(`広告校閲レポート: http://localhost:${port}`));
+}
+module.exports = app;
