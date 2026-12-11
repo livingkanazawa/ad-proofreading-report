@@ -30,7 +30,8 @@ async function supabaseRequest(query, options = {}) {
     signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) throw new Error(`Supabase request failed (${response.status})`);
-  return response.status === 204 ? null : response.json();
+  const text = await response.text();
+  return text ? JSON.parse(text) : null;
 }
 app.post('/api/reports', (req, res, next) => {
   if (!process.env.REPORT_API_KEY) return res.status(503).json({ error: 'API authentication is not configured.' });
