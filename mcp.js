@@ -1,0 +1,75 @@
+'use strict';
+const { McpServer } = require('@modelcontextprotocol/sdk/server/mcp.js');
+const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
+const { createRemoteJWKSet, jwtVerify } = require('jose');
+const { z } = require('zod');
+const express = require('express');
+
+module.exports = function mountMcp(app, { saveReport }) {
+  const base = (process.env.MCP_BASE_URL || '').replace(/\/+$/, '');
+  const supabaseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
+  const issuer = `${supabaseUrl}/auth/v1`;
+  const resource = `${base}/mcp`;
+  const metadataUrl = `${base}/.well-known/oauth-protected-resource/mcp`;
+  let jwks;
+  function configured() {
+    try {
+      return new URL(base).protocol === 'https:' && new URL(supabaseUrl).protocol === 'https:' && !!process.env.MCP_ALLOWED_USER_ID;
+    } catch { return false; }
+  }
+  app.get(['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'], (req, res) => {
+    res.set('Cache-Control', 'no-store');
+    if (!configured()) return res.status(503).json({ error: 'MCP authentication is not configured.' });
+    return res.json({ resource, authorization_servers: [issuer], bearer_methods_supported: ['header'] });
+  });
+  async function authenticate(req, res, next) {
+    res.set('Cache-Control', 'no-store');
+    if (!configured()) return res.status(503).json({ error: 'MCP authentication is not configured.' });
+    const challenge = `Bearer resource_metadata="${metadataUrl}", error="invalid_token", error_description="A valid access token is required"`;
+    const unauthorized = () => res.set('WWW-Authenticate', challenge).status(401).json({ error: 'invalid_token' });
+    const match = /^Bearer ([^\s]+)$/i.exec(req.get('Authorization') || '');
+    // Public protocol discovery exposes only the tool description. Calls are checked inside the handler.
+    if (!match && !req.get('Authorization') && req.method === 'POST' &&
+        ['initialize', 'notifications/initialized', 'tools/list', 'tools/call'].includes(req.body?.method)) return next();
+    if (!match) return unauthorized();
+    try {
+      jwks ||= createRemoteJWKSet(new URL(`${issuer}/.well-known/jwks.json`));
+      const { payload } = await jwtVerify(match[1], jwks, { issuer, audience: resource, algorithms: ['ES256', 'RS256'] });
+      if (!payload.exp || !payload.sub || payload.sub !== process.env.MCP_ALLOWED_USER_ID || typeof payload.client_id !== 'string' || !payload.client_id) return unauthorized();
+      req.mcpAuthorized = true;
+      return next();
+    } catch { return unauthorized(); }
+  }
+  const string = z.string().optional();
+  const item = z.object({ category: string, severity: string, location: string, original: string, problem: string, suggestion: string, reason: string, status: string });
+  app.all('/mcp', express.json({ limit: '10mb' }), authenticate, async (req, res) => {
+    const server = new McpServer({ name: 'ad-proofreading-report', version: '1.0.0' });
+    server.registerTool('create_proofreading_report', {
+      title: '広告校閲レポートを登録',
+      description: '広告原稿の校閲結果を保存し、閲覧用レポートURLを発行します。',
+      inputSchema: { projectName: string, originalFilename: string, reviewedAt: string, summary: string, items: z.array(item), passedItems: z.array(z.string()).optional(), finalVerdict: string },
+      _meta: { securitySchemes: [{ type: 'oauth2', scopes: [] }] },
+      annotations: { title: '広告校閲レポートを登録', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
+    }, async data => {
+      if (!req.mcpAuthorized) {
+        return {
+          isError: true,
+          content: [{ type: 'text', text: 'レポートの登録にはログインが必要です。' }],
+          _meta: { 'mcp/www_authenticate': [`Bearer resource_metadata="${metadataUrl}", error="invalid_token", error_description="A valid access token is required"`] }
+        };
+      }
+      try {
+        const id = await saveReport(data);
+        const result = { id, reportUrl: `${base}/reports/${id}` };
+        return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
+      } catch (err) {
+        console.error('MCP report save failed:', err.message);
+        return { isError: true, content: [{ type: 'text', text: 'レポートを保存できませんでした。時間をおいて再度お試しください。' }] };
+      }
+    });
+    const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true });
+    res.on('close', () => { transport.close(); server.close(); });
+    try { await server.connect(transport); await transport.handleRequest(req, res, req.body); }
+    catch (err) { console.error('MCP request failed:', err.message); if (!res.headersSent) res.status(500).json({ error: 'MCP request failed.' }); }
+  });
+};

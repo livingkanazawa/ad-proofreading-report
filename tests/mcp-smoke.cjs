@@ -1,0 +1,61 @@
+'use strict';
+const assert = require('node:assert/strict');
+const Module = require('node:module');
+const fs = require('node:fs');
+const vm = require('node:vm');
+const jose = require('jose');
+const originalLoad = Module._load;
+const user = 'c12519a2-924e-4bca-a8a2-18d2b484e362';
+const base = 'https://ad-proofreading-report.onrender.com';
+const issuer = 'https://example.supabase.co/auth/v1';
+const originalFetch = global.fetch;
+const records = new Map();
+async function run() {
+  const { publicKey, privateKey } = await jose.generateKeyPair('ES256');
+  const jwk = await jose.exportJWK(publicKey); jwk.kid = 'test-key'; jwk.alg = 'ES256';
+  const localJwks = jose.createLocalJWKSet({ keys: [jwk] });
+  Module._load = function (name, ...args) { if (name === 'jose') return { ...jose, createRemoteJWKSet: () => localJwks }; return originalLoad.call(this, name, ...args); };
+  Object.assign(process.env, { MCP_BASE_URL: base, MCP_ALLOWED_USER_ID: user, SUPABASE_URL: 'https://example.supabase.co', SUPABASE_SECRET_KEY: 'secret-test', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_test', REPORT_API_KEY: 'rest-test' });
+  global.fetch = async (url, options) => {
+    if (String(url).startsWith('https://example.supabase.co/rest/v1/reports')) {
+      if (options.method === 'POST') { const entry = JSON.parse(options.body); records.set(entry.id, entry.report); return new Response('  \n', { status: 201 }); }
+      const id = new URL(url).searchParams.get('id').slice(3);
+      return Response.json(records.has(id) ? [{ report: records.get(id) }] : []);
+    }
+    return originalFetch(url, options);
+  };
+  const app = require('../server');
+  const server = app.listen(0, '127.0.0.1'); await new Promise(resolve => server.once('listening', resolve));
+  const endpoint = `http://127.0.0.1:${server.address().port}`;
+  try {
+    let r = await fetch(endpoint + '/login'); assert.equal(r.status, 200); assert.match(await r.text(), /ログイン/);
+    r = await fetch(endpoint + '/oauth/consent?authorization_id=abc'); assert.equal(r.status, 200);
+    r = await fetch(endpoint + '/vendor/supabase.js'); assert.equal(r.status, 200);
+    const bundle = await r.text(); assert(bundle.length > 10000);
+    const browser = { console, URL, URLSearchParams, Headers, Request, Response, fetch: originalFetch, TextEncoder, TextDecoder, setTimeout, clearTimeout, setInterval, clearInterval, crypto: require('node:crypto').webcrypto };
+    browser.window = browser; browser.self = browser;
+    vm.runInNewContext(bundle, browser, { timeout: 5000 });
+    assert.equal(typeof browser.supabase?.createClient, 'function');
+    r = await fetch(endpoint + '/auth-config'); const config=await r.json(); assert.equal(config.publishableKey, 'sb_publishable_test'); assert(!JSON.stringify(config).includes('secret-test'));
+    r = await fetch(endpoint + '/.well-known/oauth-protected-resource'); assert.equal((await r.json()).resource, base + '/mcp');
+    r = await fetch(endpoint + '/mcp', { method:'POST' }); assert.equal(r.status, 401); assert.match(r.headers.get('www-authenticate'), /resource_metadata/); assert.match(r.headers.get('www-authenticate'), /error_description/);
+    const anonCall = body => fetch(endpoint+'/mcp',{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream'},body:JSON.stringify(body)});
+    r=await anonCall({jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,200); let anon=await r.json(); assert.equal(anon.result.tools[0]._meta.securitySchemes[0].type,'oauth2');
+    r=await anonCall({jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'create_proofreading_report',arguments:{items:[]}}}); assert.equal(r.status,200); anon=await r.json(); assert.equal(anon.result.isError,true); assert.match(anon.result._meta['mcp/www_authenticate'][0],/error=\"invalid_token\"/); assert.match(anon.result._meta['mcp/www_authenticate'][0],/error_description=/); assert.equal(records.size,0);
+    const token = async (opts={}) => new jose.SignJWT({ client_id: 'client-test' }).setProtectedHeader({ alg:'ES256', kid:'test-key' }).setIssuer(opts.issuer || issuer).setAudience(opts.aud || base+'/mcp').setSubject(opts.sub || user).setIssuedAt().setExpirationTime(opts.exp || '5m').sign(privateKey);
+    const call = (tokenValue, body) => fetch(endpoint+'/mcp',{method:'POST',headers:{'content-type':'application/json',accept:'application/json, text/event-stream',authorization:`Bearer ${tokenValue}`},body:JSON.stringify(body)});
+    r=await call(await token({aud:'bad'}),{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401);
+    r=await call(await token({exp:'-1s'}),{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401);
+    r=await call(await token({sub:'wrong'}),{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401);
+    const good=await token(); const parts=good.split('.'); const forged=parts[0]+'.'+parts[1]+'.'+(parts[2][0]==='A'?'B':'A')+parts[2].slice(1); r=await call(forged,{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401); r=await call(good,{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,200); let body=await r.json(); assert.equal(body.result.tools[0].name,'create_proofreading_report'); assert.equal(body.result.tools[0]._meta.securitySchemes[0].type,'oauth2');
+    r=await call(good,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'create_proofreading_report',arguments:{items:[],projectName:'test'}}}); assert.equal(r.status,200); body=await r.json(); assert.equal(body.result.structuredContent.reportUrl,base+'/reports/'+body.result.structuredContent.id);
+    r=await fetch(endpoint+'/api/reports/'+body.result.structuredContent.id); assert.equal((await r.json()).projectName,'test');
+    r=await fetch(endpoint+'/api/reports',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer rest-test'},body:JSON.stringify({items:[]})}); assert.equal(r.status,201);
+    console.log('OK: real MCP SDK tools/list and tools/call, JWT signature/audience/expiry/user, REST save/get, auth routes');
+  } finally { server.close(); }
+  const script=fs.readFileSync('public/auth.js','utf8'); const elements={}; const element=id=>elements[id] ||= {hidden:true,textContent:'',addEventListener(){}}; let redirected='';
+  const ctx={document:{getElementById:element},location:{pathname:'/oauth/consent',search:'?authorization_id=sample-123',replace:x=>{redirected=x}},URLSearchParams,fetch:async()=>({ok:true,json:async()=>({url:'https://example.supabase.co',publishableKey:'sb_publishable_test'})}),window:{supabase:{createClient:()=>({auth:{getSession:async()=>({data:{session:null}})}})}}};
+  vm.runInNewContext(script,ctx); await new Promise(resolve=>setTimeout(resolve,20)); assert.equal(redirected,'/login?authorization_id=sample-123');
+  console.log('OK: consent ID preserved on unauthenticated redirect');
+}
+run().catch(e=>{console.error(e); process.exitCode=1;});

@@ -1,10 +1,10 @@
 # 広告校閲レポート
 
-ChatGPTなどで作成した広告原稿の校閲結果をJSONで読み込み、カード表示してPDFとして保存する独立したWebアプリです。既存の `ad-ai-check2` とは別のリポジトリとして管理してください。手動読み込みはブラウザ内で処理され、サーバーに送信されません。APIから登録したデータはSupabaseに保存されます。ChatGPTとのMCP連携は実装していません。
+ChatGPTなどで作成した広告原稿の校閲結果をJSONで読み込み、カード表示してPDFとして保存する独立したWebアプリです。既存の `ad-ai-check2` とは別のリポジトリとして管理してください。手動読み込みはブラウザ内で処理され、サーバーに送信されません。APIから登録したデータはSupabaseに保存されます。ChatGPTとのMCP連携は実装済みですが、実際のSupabase／ChatGPTでのOAuth結合テストは未確認です。
 
 ## パソコンで起動する
 
-Node.js 18以上をインストールし、このフォルダでターミナルを開いて実行します。
+Node.js 22以上をインストールし、このフォルダでターミナルを開いて実行します。
 
 ```bash
 npm install
@@ -123,4 +123,61 @@ JavaScriptの構文と、Supabaseを模擬した登録認証・入力検証・�
 
 ## 構成
 
-Expressが登録キーを検証し、Supabase Data APIをサーバー側から呼び出します。ブラウザにSupabaseの秘密キーは渡しません。`public/app.js` の `normalizeReport` と `renderReport` は手動読み込みと保存済みレポートで共通です。ChatGPTとのMCP連携、レポートの更新・削除、対応状況の永続保存は実装していません。
+Expressが登録キーを検証し、Supabase Data APIをサーバー側から呼び出します。ブラウザにSupabaseの秘密キーは渡しません。`public/app.js` の `normalizeReport` と `renderReport` は手動読み込みと保存済みレポートで共通です。レポートの更新・削除、対応状況の永続保存は実装していません。
+
+
+## ChatGPTからMCPで登録する
+
+この版はNode.js **22以上**が必要です。MCP URLは `https://ad-proofreading-report.onrender.com/mcp` です。既存の手動読み込み、PDF、REST APIおよびREST用の `REPORT_API_KEY` はそのままです。
+
+### 手順1：Supabaseでユーザーを作成する
+
+1. 対象プロジェクトの **Authentication → Users → Add user** でメールアドレスとパスワードのユーザーを作成し、そのUser UIDを控えます。
+2. Authenticationの **Sign In / Providers → Email** でメールとパスワードのログインを有効にします。一般の新規登録（Allow new users to sign up）は無効にします。画面名称は変更される場合があります。
+3. **Project Settings → API Keys** のPublishable key（`sb_publishable_` で始まる値）を控えます。Secret keyとは別です。
+
+### 手順2：Supabase OAuth Serverを設定する
+
+1. **Authentication → URL Configuration** のSite URLを `https://ad-proofreading-report.onrender.com` にします。既存アプリと同じSupabaseプロジェクトを共有している場合、この変更は他の認証フローにも影響します。必要な既存URLを先に確認してください。
+2. **Authentication → OAuth Server** でOAuth 2.1 ServerとDynamic Client Registrationを有効にし、Authorization Pathを `/oauth/consent` にします。動的登録は外部アプリも登録できるため、登録されたクライアントを監視してください。
+3. **DCRを利用する場合：** ChatGPTがOAuthクライアントとRedirect URLを自動登録するため、通常は手動登録不要です。登録が失敗した場合は、SupabaseのOAuthクライアント設定とエラーを確認してください。**DCRを使わず手動でOAuthクライアントを作成する場合：** ChatGPTの接続画面に表示される正確なRedirect URLを、そのクライアントの許可リストに登録します。環境によってURLが異なるため表示値を優先してください。Site URLとOAuthクライアントのRedirect URLは別物です。
+4. **Project Settings → JWT Signing Keys** で現在の署名キーを確認します。公開JWKSで検証できるES256またはRS256のキーが必要です。旧式HS256のみの場合はSupabaseの公式手順に従って非対称署名への移行を検討し、他のサービスへの影響を先に確認してください。
+
+SupabaseのOAuth discoveryは `https://<project-ref>.supabase.co/.well-known/oauth-authorization-server/auth/v1`、このアプリの保護リソース情報は `https://ad-proofreading-report.onrender.com/.well-known/oauth-protected-resource/mcp` です。
+
+### 手順3：MCP向けaudienceを設定する
+
+OpenAIの仕様は、MCP URLを対象とするアクセストークンを検証することを求めています。Supabaseの既定値は `aud=authenticated` のため、このままでは安全のためMCPが401を返します。
+
+1. ChatGPTでMCP接続を開始し、Supabaseの **Authentication → OAuth Server** に動的登録されたChatGPTクライアントのIDを確認します。初回接続はaudienceが未設定のため失敗する場合があります。
+2. `oauth-audience-hook.sql` の `YOUR_USER_UUID` と `YOUR_OAUTH_CLIENT_ID` を、それぞれ手順1のUIDと、登録されたChatGPTクライアントのIDに置き換え、Supabaseの **SQL Editor** で実行します。
+3. **Authentication → Hooks → Custom Access Token Hook** でPostgres Function `public.mcp_access_token_hook` を選び、有効化します。すでに別のCustom Access Token Hookを使用している場合は置き換えず、既存の処理に条件を統合してください。トークン発行全体に影響する設定のため、他の認証用途がある場合は事前に検証してください。
+4. ChatGPTで一度接続を解除して再認証し、MCP向けの新しいトークンを取得します。DCRでクライアントIDが変わった場合はSQL内のIDを更新してください。
+
+この方法は指定したユーザーとOAuthクライアントにだけMCP用audienceを付与します。SupabaseがChatGPTのOAuthリクエストの `resource` パラメータをどう扱うかは、対象プロジェクトで実際に接続して確認してください。
+
+### 手順4：Renderに反映する
+
+1. GitHubの本アプリ専用リポジトリに更新ファイルをアップロードします。`.env`、`node_modules`、秘密キーはアップロードしません。
+2. Renderの対象Web Serviceの **Environment** に、既存の `SUPABASE_URL`、`SUPABASE_SECRET_KEY`、`REPORT_API_KEY` を保持したまま以下を追加します。
+
+   | Key | Value |
+   | --- | --- |
+   | `SUPABASE_PUBLISHABLE_KEY` | 手順1のPublishable key |
+   | `MCP_BASE_URL` | `https://ad-proofreading-report.onrender.com` |
+   | `MCP_ALLOWED_USER_ID` | 手順1のUser UID |
+
+3. Build Commandは `npm install`、Start Commandは `npm start` です。Node.js 22以上でデプロイします。設定が不足するとMCPは503になり、認証なしの書き込みを許可しません。
+
+### 手順5：ChatGPTに接続する
+
+1. ChatGPTで **Plugins → Add custom MCP server** を開き、MCP URL `https://ad-proofreading-report.onrender.com/mcp` を入力します。利用できる画面や権限はアカウント・ワークスペースによって異なります。[OpenAI公式手順](https://developers.openai.com/api/docs/mcp)を参照してください。
+2. OAuth接続を開始すると、このサイトのログイン画面が表示されます。Supabaseで作成したメールアドレスとパスワードを入力します。
+3. 同意画面で要求元アプリ名とスコープを確認し、信頼できる場合のみ **許可する** を押します。その後ChatGPTへ戻ります。
+4. 「サンプルの広告校閲レポートを登録して」と依頼し、書き込み操作の確認が出た場合は内容を確認して許可します。返されたURLを開いてレポートを確認してください。
+
+### 接続前の確認と制約
+
+保護リソース情報のURLをブラウザで開き、`resource` がMCP URL、`authorization_servers` がSupabase Auth URLであることを確認します。認証なしのMCP初期化とツール一覧ではツールの説明のみ公開します。認証なしでツールを呼ぶとOAuthチャレンジを返し、保存は行いません。無効なトークンやその他の保護されたリクエストにはHTTP 401と `WWW-Authenticate` を返します。
+
+ローカルでは公式MCP SDKを使って `tools/list`、模擬登録、JWTの署名・audience・期限・ユーザーの検証、既存RESTの登録・取得、認証ページと未ログイン時の遷移を確認しました。実際のSupabase OAuth設定、ChatGPTとのOAuth接続、実サービスへの保存、ブラウザでのPDF出力は未確認です。公開前に上記の手順で確認してください。レポートはURLを知る人が閲覧できます。

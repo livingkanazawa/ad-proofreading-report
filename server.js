@@ -33,15 +33,31 @@ async function supabaseRequest(query, options = {}) {
   const text = (await response.text()).trim();
   return text ? JSON.parse(text) : null;
 }
+async function saveReport(report) {
+  const id = crypto.randomUUID();
+  await supabaseRequest('', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, report }) });
+  return id;
+}
+app.get('/auth-config', (req, res) => {
+  res.set('Cache-Control', 'no-store');
+  const url = process.env.SUPABASE_URL;
+  const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  if (!url || !publishableKey || !publishableKey.startsWith('sb_publishable_')) return res.status(503).json({ error: 'Authentication is not configured.' });
+  return res.json({ url, publishableKey });
+});
+app.get('/vendor/supabase.js', (req, res) => res.sendFile(path.join(__dirname, 'node_modules', '@supabase', 'supabase-js', 'dist', 'umd', 'supabase.js')));
+for (const route of ['/login', '/oauth/consent']) {
+  app.get(route, (req, res) => { res.set('Cache-Control', 'no-store'); res.set('Referrer-Policy', 'no-referrer'); res.sendFile(path.join(__dirname, 'public', 'auth.html')); });
+}
+require('./mcp')(app, { saveReport });
 app.post('/api/reports', (req, res, next) => {
   if (!process.env.REPORT_API_KEY) return res.status(503).json({ error: 'API authentication is not configured.' });
   if (!authorized(req)) return res.status(401).json({ error: 'Invalid or missing API key.' });
   next();
 }, express.json({ limit: '10mb' }), async (req, res) => {
   if (!validReport(req.body)) return res.status(400).json({ error: 'Expected a JSON object with an items array of objects.' });
-  const id = crypto.randomUUID();
   try {
-    await supabaseRequest('', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, report: req.body }) });
+    const id = await saveReport(req.body);
     const reportUrl = `/reports/${id}`;
     return res.status(201).location(reportUrl).json({ id, reportUrl });
   } catch (err) {
