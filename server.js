@@ -30,7 +30,7 @@ async function supabaseRequest(query, options = {}) {
     signal: AbortSignal.timeout(15000)
   });
   if (!response.ok) throw new Error(`Supabase request failed (${response.status})`);
-  const text = await response.text();
+  const text = (await response.text()).trim();
   return text ? JSON.parse(text) : null;
 }
 app.post('/api/reports', (req, res, next) => {
