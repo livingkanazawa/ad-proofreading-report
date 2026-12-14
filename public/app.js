@@ -32,10 +32,11 @@ function severityClass(value) { if (['高','要修正','high'].includes(value.to
 function element(tag, className, value) { const node=document.createElement(tag); if (className) node.className=className; if (value !== undefined) node.textContent=value; return node; }
 function field(label, value, className='') { const node=element('div',className); node.append(element('div','field-label',label),element('div','field-text',value)); return node; }
 function renderReport(report, filename) {
-  set('project-name',report.projectName); set('original-filename',report.originalFilename); set('filename',filename); set('review-date',report.reviewedAt); set('summary',report.summary); set('verdict',report.verdict);
+  set('project-name',report.projectName); set('original-filename',report.originalFilename); if ($('filename')) set('filename',filename); set('review-date',report.reviewedAt); set('summary',report.summary); set('verdict',report.verdict);
   set('high-count',report.items.filter(i=>severityClass(i.severity)==='high').length); set('check-count',report.items.filter(i=>severityClass(i.severity)==='check').length); set('total-count',report.items.length); set('items-count',`（${report.items.length}件）`);
   const cards=$('cards'); cards.replaceChildren();
-  report.items.forEach((item,index)=>{
+  const orderedItems = $('saved-message') ? [...report.items].sort((a,b)=>({high:0,check:1,neutral:2,ok:3}[severityClass(a.severity)]- {high:0,check:1,neutral:2,ok:3}[severityClass(b.severity)])) : report.items;
+  orderedItems.forEach((item,index)=>{
     const card=element('article','card'); const head=element('div','card-head');
     const status=element('select','status'); status.setAttribute('aria-label',`指摘 ${index+1} のステータス`);
     ['未修正','修正済','要確認'].forEach(value=>{const option=element('option','',value); option.value=value; status.append(option);});
@@ -51,19 +52,23 @@ async function loadFile(file) {
   if (!file) return;
   try { if (!file.name.toLowerCase().endsWith('.json')) throw new Error('JSONファイル（.json）を選択してください。'); if(file.size>10*1024*1024) throw new Error('ファイルサイズは10MB以下にしてください。'); const raw=JSON.parse((await file.text()).replace(/^\uFEFF/,'')); const report=normalizeReport(raw); renderReport(report,file.name); $('message').className='message'; set('message',`${file.name} を読み込みました。ファイルはブラウザ内で処理されます。`); } catch(error) { $('message').className='message error'; set('message',error instanceof SyntaxError?'JSONの形式が正しくありません。ファイルの内容を確認してください。':error.message); }
 }
+if ($('file') && $('dropzone')) {
 $('file').addEventListener('change',event=>{loadFile(event.target.files[0]); event.target.value='';});
 const dropzone=$('dropzone'); ['dragenter','dragover'].forEach(type=>dropzone.addEventListener(type,event=>{event.preventDefault();dropzone.classList.add('dragging');})); ['dragleave','drop'].forEach(type=>dropzone.addEventListener(type,event=>{event.preventDefault();dropzone.classList.remove('dragging');})); dropzone.addEventListener('drop',event=>loadFile(event.dataTransfer.files[0]));
+}
 $('print').addEventListener('click',()=>window.print());
 async function loadSavedReport() {
   const match = /^\/reports\/([0-9a-f-]+)\/?$/i.exec(location.pathname);
   if (!match) return;
-  set('message', '保存済みレポートを読み込んでいます…');
+  const messageId = $('saved-message') ? 'saved-message' : 'message';
+  set(messageId, '保存済みレポートを読み込んでいます…');
   try {
     const response = await fetch(`/api/reports/${encodeURIComponent(match[1])}`, { cache: 'no-store' });
     if (!response.ok) throw new Error(response.status === 404 ? 'レポートが見つかりません。' : 'レポートを読み込めませんでした。時間をおいて再度お試しください。');
     const raw = await response.json();
     renderReport(normalizeReport(raw), 'APIから登録');
-    set('message', '保存済みレポートを表示しています。対応状況の変更は保存されません。');
-  } catch (error) { $('message').className='message error'; set('message',error.message || 'レポートを読み込めませんでした。'); }
+    if ($('saved-message')) $('saved-message').hidden = true;
+    else set(messageId, '保存済みレポートを表示しています。対応状況の変更は保存されません。');
+  } catch (error) { $(messageId).classList.add('error'); set(messageId,error.message || 'レポートを読み込めませんでした。'); }
 }
 loadSavedReport();
