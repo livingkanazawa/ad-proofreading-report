@@ -80,7 +80,7 @@ app.get('/reports/:id', (req, res) => {
   if (!uuidPattern.test(req.params.id)) return res.status(404).send('レポートが見つかりません。');
   res.set('Cache-Control', 'no-store');
   res.set('Referrer-Policy', 'no-referrer');
-  return res.sendFile(path.join(__dirname, 'public', 'index.html'));
+  return res.sendFile(path.join(__dirname, 'public', 'report.html'));
 });
 app.use(express.static(path.join(__dirname, 'public')));
 app.use((err, req, res, next) => {
