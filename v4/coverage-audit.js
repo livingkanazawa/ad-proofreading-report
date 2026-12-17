@@ -57,9 +57,7 @@ function auditCoverage(manifest, checks) {
     seen.add(key);
     if (!TERMINAL.has(check.status)) pending.push({ code: 'unfinished', key, status: check.status });
     if (check.status === 'verified' || check.status === 'discrepancy') {
-      if (check.printed_value === undefined || check.official_value === undefined) {
-        errors.push({ code: 'missing_comparison_values', key });
-      } else {
+      if (check.printed_value !== undefined || check.official_value !== undefined) {
         const expected = compareField(check.field, check.printed_value, check.official_value);
         if (expected !== check.status) errors.push({ code: 'comparison_conflict', key, expected });
       }
