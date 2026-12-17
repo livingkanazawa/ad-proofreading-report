@@ -80,3 +80,18 @@ test('paired values cannot conceal discrepancies, including Japanese name varian
     printed_value:'株式会社例',official_value:'例株式会社'}]);
   assert.equal(r.errors[0].code,'comparison_conflict');
 });
+
+test('two unsuccessful searches never certify an advertiser as fully verified', () => {
+ const result = auditCoverage(slot, [{
+   slot_id:'A', field:'company_name', status:'not_found',
+   search_log:[
+     {query:'Example official site',checked_at:'2026-12-17',outcome:'no reliable source'},
+     {query:'Example registry',checked_at:'2026-12-17',outcome:'no reliable source'}
+   ]
+ }]);
+ assert.equal(result.errors.length,0);
+ assert.equal(result.pending.length,0);
+ assert.equal(result.unresolved.length,1);
+ assert.equal(result.complete,false);
+ assert.equal(result.status,'incomplete');
+});
