@@ -1,0 +1,11 @@
+{
+  "document_id": "synthetic-paper-01",
+  "synthetic": true,
+  "reviewedAt": "2026-01-02T10:00:00+09:00",
+  "pages": [
+    {"page":1, "width_pt":540, "height_pt":390,
+     "regions":[{"bbox":[15,15,270,195], "text":"見本株式会社 代表取締役 高橋", "advertiser_candidate":"見本株式会社"},
+                {"text":"判読できないロゴ"}]},
+    {"page":2, "width_pt":540, "height_pt":390, "regions":[]}
+  ]
+}

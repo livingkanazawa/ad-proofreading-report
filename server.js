@@ -2,13 +2,14 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
+const config = require('./v4/staging').startup(process.env);
 const app = express();
 const { attachCoverageAudit } = require('./v4/coverage-audit');
 app.disable('x-powered-by');
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 function authorized(req) {
-  const expected = process.env.REPORT_API_KEY;
+  const expected = config.REPORT_API_KEY;
   if (!expected) return false;
   const match = /^Bearer (.+)$/.exec(req.get('Authorization') || '');
   if (!match) return false;
@@ -22,11 +23,12 @@ function validReport(data) {
   return Array.isArray(items) && items.every(item => item && typeof item === 'object' && !Array.isArray(item));
 }
 async function supabaseRequest(query, options = {}) {
-  const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SECRET_KEY;
+  const url = config.SUPABASE_URL;
+  const key = config.SUPABASE_SECRET_KEY;
   if (!url || !key) throw new Error('Supabase is not configured');
   const response = await fetch(`${url.replace(/\/+$/, '')}/rest/v1/reports${query}`, {
     ...options,
+    redirect: 'error',
     headers: { apikey: key, 'Content-Type': 'application/json', ...options.headers },
     signal: AbortSignal.timeout(15000)
   });
@@ -42,8 +44,8 @@ async function saveReport(report) {
 }
 app.get('/auth-config', (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const url = process.env.SUPABASE_URL;
-  const publishableKey = process.env.SUPABASE_PUBLISHABLE_KEY;
+  const url = config.SUPABASE_URL;
+  const publishableKey = config.SUPABASE_PUBLISHABLE_KEY;
   if (!url || !publishableKey || !publishableKey.startsWith('sb_publishable_')) return res.status(503).json({ error: 'Authentication is not configured.' });
   return res.json({ url, publishableKey });
 });
@@ -56,9 +58,9 @@ async function readReport(id) {
   const rows = await supabaseRequest(`?id=eq.${id}&select=report&limit=1`);
   return rows[0]?.report;
 }
-require('./mcp')(app, { saveReport, readReport });
+require('./mcp')(app, { saveReport, readReport, config });
 app.post('/api/reports', (req, res, next) => {
-  if (!process.env.REPORT_API_KEY) return res.status(503).json({ error: 'API authentication is not configured.' });
+  if (!config.REPORT_API_KEY) return res.status(503).json({ error: 'API authentication is not configured.' });
   if (!authorized(req)) return res.status(401).json({ error: 'Invalid or missing API key.' });
   next();
 }, express.json({ limit: '10mb' }), async (req, res) => {
@@ -97,6 +99,6 @@ app.use((err, req, res, next) => {
 });
 if (require.main === module) {
   const port = process.env.PORT || 3000;
-  app.listen(port, '0.0.0.0', () => console.log(`広告校閲レポート: http://localhost:${port}`));
+  app.listen(port, config.MCP_BASE_URL ? '0.0.0.0' : '127.0.0.1', () => console.log(`広告校閲レポート: http://localhost:${port}`));
 }
 module.exports = app;
