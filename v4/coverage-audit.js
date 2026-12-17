@@ -15,7 +15,10 @@ function auditCoverage(manifest, checks) {
   for (const slot of manifest) {
     if (!slot || typeof slot.slot_id !== 'string' || !slot.slot_id.trim() || ids.has(slot.slot_id)) {
       errors.push({ code: 'invalid_or_duplicate_slot', slot_id: slot?.slot_id });
-    } else ids.add(slot.slot_id);
+    } else {
+      ids.add(slot.slot_id);
+      if (typeof slot.advertiser !== 'string' || !slot.advertiser.trim()) errors.push({ code: 'missing_advertiser', slot_id: slot.slot_id });
+    }
   }
   if (!manifest.length) errors.push({ code: 'empty_manifest' });
   for (const check of checks) {
@@ -44,8 +47,11 @@ function auditCoverage(manifest, checks) {
   for (const slot of manifest) {
     if (!slot || !ids.has(slot.slot_id)) continue;
     const fields = slot.applicable_fields === undefined ? FIELDS : slot.applicable_fields;
-    if (!Array.isArray(fields) || fields.some(f => !FIELDS.includes(f))) {
+    if (!Array.isArray(fields) || !fields.length || fields.some(f => !FIELDS.includes(f)) || new Set(fields).size !== fields.length) {
       errors.push({ code: 'invalid_applicable_fields', slot_id: slot.slot_id }); continue;
+    }
+    for (const check of checks) {
+      if (check?.slot_id === slot.slot_id && FIELDS.includes(check.field) && !fields.includes(check.field)) errors.push({ code: 'check_outside_applicable_fields', key: `${slot.slot_id}:${check.field}` });
     }
     for (const field of fields) {
       const key = `${slot.slot_id}:${field}`;
