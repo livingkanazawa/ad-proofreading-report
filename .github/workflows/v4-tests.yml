@@ -17,5 +17,13 @@ jobs:
       - run: npm install --no-audit --no-fund
       - run: npm test
       - run: node tests/mcp-smoke.cjs
-      - run: python3 -m pip install pymupdf==1.26.6
+      - run: python3 -m pip install -r tools/requirements.txt
       - run: python3 -m unittest discover -s test -p 'test_*.py'
+      - name: Synthetic Japanese OCR regression
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y tesseract-ocr-jpn tesseract-ocr-jpn-vert
+          python3 tools/synthetic.py "$RUNNER_TEMP/ads"
+          python3 tools/pdf_inventory.py "$RUNNER_TEMP/ads/ads.pdf" --ocr jpn+jpn_vert -o "$RUNNER_TEMP/inventory.json"
+          python3 tools/evaluate.py "$RUNNER_TEMP/ads/truth.json" "$RUNNER_TEMP/inventory.json" | tee "$RUNNER_TEMP/metrics.json"
+          python3 -c 'import json,sys; r=json.load(open(sys.argv[1])); assert r["matched"] == 16 and not r["excess"] and r["name_correct"] >= 12 and r["cer"] < 0.15' "$RUNNER_TEMP/metrics.json"

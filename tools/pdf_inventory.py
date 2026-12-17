@@ -2,7 +2,7 @@
 """Extract a reviewable, page-by-page PDF text-block inventory.
 
 Usage:
-  python3 -m pip install pymupdf
+  python3 -m pip install -r tools/requirements.txt
   python3 tools/pdf_inventory.py input.pdf -o inventory.json
 
 This produces candidates for HUMAN/AI advertiser-slot identification, not a
@@ -14,6 +14,13 @@ import io
 import subprocess
 import json
 from pathlib import Path
+
+if __package__:
+    from .layout import names, proposals, trade_names
+else:
+    import sys
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from layout import names, proposals, trade_names
 
 
 def vertical_words(page):
@@ -31,6 +38,80 @@ def vertical_words(page):
         y = (int(row["top"]) + int(row["height"]) / 2) * page.rect.height / pix.height
         words.append((fitz.Point(x, y) * page.derotation_matrix, row["text"]))
     return words
+
+
+def read_crop(page, rect, lang, vertical=False, resolution=300):
+    import fitz
+    if min(rect.width, rect.height) > 50:
+        rect = rect + (2, 2, -2, -2)
+    clip = rect * page.rotation_matrix
+    dpi = min(resolution, max(72, int(4000 * 72 / max(clip.width, clip.height))))
+    pix = page.get_pixmap(clip=clip, dpi=dpi, colorspace=fitz.csGRAY)
+    try:
+        proc = subprocess.run(
+            ["tesseract", "stdin", "stdout", "-l", lang, "--psm", "5" if vertical else "6",
+             "-c", "tessedit_create_tsv=1"],
+            input=pix.tobytes("png"), capture_output=True, check=True, timeout=90)
+        lines, words = {}, []
+        for row in csv.DictReader(io.StringIO(proc.stdout.decode()), delimiter="\t", quoting=csv.QUOTE_NONE):
+            if row["level"] != "5" or not row["text"]:
+                continue
+            key = tuple(row[k] for k in ("block_num", "par_num", "line_num"))
+            lines.setdefault(key, []).append(row["text"])
+            x, y, w, h = [int(row[k]) for k in ("left", "top", "width", "height")]
+            box = fitz.Rect(x+pix.x, y+pix.y, x+w+pix.x, y+h+pix.y) * (72/dpi) * page.derotation_matrix
+            words.append({"line": len(lines)-1, "text": row["text"], "confidence": float(row["conf"]),
+                          "bbox": [round(n, 2) for n in box]})
+        return {"status": "recognized" if words else "empty", "words": words,
+                "lines": [" ".join(line) for line in lines.values()]}
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError):
+        return {"status": "failed", "words": [], "lines": []}
+
+
+def enrich(candidate, page, rect, ocr):
+    disabled = {"status": "disabled", "words": [], "lines": []}
+    normal = vertical = disabled
+    langs = (ocr or "").split("+")
+    horizontal = "+".join(lang for lang in langs if lang != "jpn_vert")
+    if horizontal:
+        normal = read_crop(page, rect, horizontal)
+    if "jpn_vert" in langs:
+        vertical = read_crop(page, rect, "jpn_vert", True)
+    native = [line["text"] for line in candidate["lines"]]
+    preferred, other = (vertical, normal) if rect.height > rect.width*1.35 else (normal, vertical)
+    if not preferred["words"] or (not names(preferred["lines"]) and names(other["lines"])):
+        preferred, other = other, preferred
+    def heading_quality(reading):
+        for i, line in enumerate(reading["lines"]):
+            if names([line]):
+                return min(w["confidence"] for w in reading["words"] if w["line"] == i)
+        return -1
+
+    readings = [preferred]
+    if not names(native) and preferred["words"] and heading_quality(preferred) < 60:
+        upright = preferred is vertical
+        retry = read_crop(page, rect, "jpn_vert" if upright else horizontal, upright, 144)
+        candidate["retry_ocr"] = retry
+        readings.append(retry)
+        readings.sort(key=heading_quality, reverse=True)
+    options = names(native + [line for r in readings for line in r["lines"]] + other["lines"])
+    flags = []
+    if not options:
+        options = trade_names(native) or trade_names(preferred["lines"])
+        if options:
+            flags.append("weak_trade_name")
+    if len(options) > 1:
+        flags.append("possible_merge_or_ocr_conflict")
+    if not options:
+        flags.append("unknown_advertiser")
+    if not native and not preferred["words"]:
+        flags.append("unreadable")
+    if any(w["confidence"] < 60 for w in preferred["words"]):
+        flags.append("low_confidence")
+    candidate.update(ocr=normal, vertical_ocr=vertical, ocr_text="\n".join(normal["lines"]),
+                     vertical_ocr_text="\n".join(vertical["lines"]),
+                     selected_ocr_text="\n".join(preferred["lines"]),
+                     advertiser_candidates=options, advertiser_status="要確認", flags=flags)
 
 
 def regions(page, number, ocr):
@@ -53,35 +134,9 @@ def regions(page, number, ocr):
                 add(item[1], "frame")
     for image in page.get_image_info():
         add(image["bbox"], "image")
-    frames = list(map(fitz.Rect, boxes))
-    uncovered = {}
-    for word in page.get_text("words"):
-        rect = fitz.Rect(word[:4])
-        if not any(frame.contains(rect) for frame in frames):
-            uncovered.setdefault(word[5], fitz.Rect()).include_rect(rect)
-    for rect in uncovered.values():
-        add(rect + (-0.1, -0.1, 0.1, 0.1), "text")
+    boxes, warnings = proposals(page, boxes)
     if not boxes:
         add(bounds, "page")
-
-    ocr_status = "disabled"
-    recognized = []
-    if ocr:
-        try:
-            layer = page.get_textpage_ocr(language=ocr, dpi=300, full=True)
-            recognized = page.get_text("words", textpage=layer, sort=True)
-            ocr_status = "recognized" if recognized else "empty"
-        except (RuntimeError, ValueError, OSError):
-            ocr_status = "failed"
-
-    vertical = []
-    vertical_status = "disabled"
-    if ocr and "jpn_vert" in ocr.split("+"):
-        try:
-            vertical = vertical_words(page)
-            vertical_status = "recognized" if vertical else "empty"
-        except (OSError, subprocess.SubprocessError, ValueError, KeyError):
-            vertical_status = "failed"
 
     candidates = []
     for index, box in enumerate(sorted(boxes, key=lambda b: (b[1], b[0])), 1):
@@ -95,18 +150,30 @@ def regions(page, number, ocr):
             "lines": [{"text": "".join(s["text"] for s in line["spans"]),
                        "vertical": bool(line["wmode"] or abs(line["dir"][1]) > 0.7)}
                       for line in lines],
-            "vertical_ocr_text": " ".join(text for point, text in vertical if point in rect),
-            "ocr_text": " ".join(w[4] for w in recognized
-                                 if fitz.Point((w[0]+w[2])/2, (w[1]+w[3])/2) in rect),
         })
-    return {"vertical_ocr_status": vertical_status, "slot_candidates": candidates, "ocr_status": ocr_status,
+        enrich(candidates[-1], page, rect, ocr)
+    seen = {}
+    for c in candidates:
+        for name in c["advertiser_candidates"]:
+            if name in seen:
+                warnings.append({"code": "possible_duplicate", "slots": [seen[name], c["slot_id"]]})
+            seen[name] = c["slot_id"]
+
+    def status(key):
+        states = {c[key]["status"] for c in candidates}
+        return next(iter(states)) if len(states) == 1 else "mixed"
+
+    return {"vertical_ocr_status": status("vertical_ocr"), "slot_candidates": candidates,
+            "ocr_status": status("ocr"), "warnings": warnings,
+            "candidate_count": len(candidates), "confirmed_advertiser_count": 0,
             "rotation": page.rotation, "width": bounds.width, "height": bounds.height,
             "requires_visual_review": True}
 
 
 def draft(inventory):
     slots = [{"slot_id": c["slot_id"], "page": p["page"], "bbox": c["bbox"],
-              "advertiser": ""} for p in inventory["pages"] for c in p["slot_candidates"]]
+              "advertiser": "", "advertiser_candidates": c["advertiser_candidates"],
+              "review_flags": c["flags"]} for p in inventory["pages"] for c in p["slot_candidates"]]
     return {"items": [], "advertiserManifest": slots,
             "verificationChecks": [
                 {"slot_id": s["slot_id"], "field": field, "status": "not_started"}
@@ -144,6 +211,7 @@ def extract_inventory(pdf_path, ocr=None):
         doc.close()
     return {
         "source_file": Path(pdf_path).name,
+        "ocr_language": ocr,
         "page_count": len(pages),
         "pages": pages,
         "advertiser_manifest_verified": False,
@@ -163,7 +231,7 @@ def main():
     try:
         result = extract_inventory(args.pdf, args.ocr)
     except ImportError:
-        parser.error("PyMuPDF is required: python3 -m pip install pymupdf")
+        parser.error("PyMuPDF is required: python3 -m pip install -r tools/requirements.txt")
     output = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
     if args.draft:
         args.draft.write_text(json.dumps(draft(result), ensure_ascii=False, indent=2), encoding="utf-8")

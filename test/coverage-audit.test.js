@@ -95,3 +95,19 @@ test('two unsuccessful searches never certify an advertiser as fully verified', 
  assert.equal(result.complete,false);
  assert.equal(result.status,'incomplete');
 });
+
+test('five field comparisons retain reasons and preserve variant characters', () => {
+  const {FIELDS, explainComparison} = require('../v4/coverage-audit');
+  const values = ['見本株式会社', '髙橋', '代表取締役', '見本市１丁目', '000-0000-0000'];
+  const references = ['見本株式会社', '高橋', '代表取締役', '見本市1丁目', '00000000000'];
+  const checks = FIELDS.map((field,i) => ({
+    field, slot_id:'A', printed_value:values[i], official_value:references[i],
+    sources:[{...evidence, claim:references[i]}],
+    ...explainComparison(field,values[i],references[i])
+  }));
+  const result = auditCoverage([{slot_id:'A',advertiser:values[0]}],checks);
+  assert.equal(result.comparisons.length,5);
+  assert.equal(result.comparisons[1].status,'discrepancy');
+  assert.match(result.comparisons[1].reason,/異体字/);
+  assert.ok(result.comparisons.every(c => c.reason));
+});

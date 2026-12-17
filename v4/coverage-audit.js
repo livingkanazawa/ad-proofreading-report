@@ -34,10 +34,21 @@ function compareField(field, printed, official) {
   return a === b ? 'verified' : 'discrepancy';
 }
 
+function explainComparison(field, printed, official) {
+  const status = compareField(field, printed, official);
+  let reason;
+  if (status === 'unverifiable') reason = '値が不足しているか、電話番号を数字列に変換できません';
+  else if (status === 'discrepancy') reason = '許容した書式差を除いても文字が異なります。異体字や略称は要確認です';
+  else if (printed === official) reason = '原稿値と公式値が完全一致しました';
+  else reason = field === 'phone' ? '全角数字と区切り記号を正規化すると一致しました' : '前後の空白と全角数字を正規化すると一致しました';
+  return {status, reason};
+}
+
 function auditCoverage(manifest, checks) {
   if (!Array.isArray(manifest) || !Array.isArray(checks)) {
     return { status: 'incomplete', complete: false, errors: [{ code: 'invalid_input' }], pending: [] };
   }
+  const comparisons = [];
   const errors = [], pending = [], unresolved = [], ids = new Set(), seen = new Set();
   for (const slot of manifest) {
     if (!slot || typeof slot.slot_id !== 'string' || !slot.slot_id.trim() || ids.has(slot.slot_id)) {
@@ -58,7 +69,9 @@ function auditCoverage(manifest, checks) {
     if (!TERMINAL.has(check.status)) pending.push({ code: 'unfinished', key, status: check.status });
     if (check.status === 'verified' || check.status === 'discrepancy') {
       if (check.printed_value !== undefined || check.official_value !== undefined) {
-        const expected = compareField(check.field, check.printed_value, check.official_value);
+        const comparison = explainComparison(check.field, check.printed_value, check.official_value);
+        comparisons.push({key, ...comparison});
+        const expected = comparison.status;
         if (expected !== check.status) errors.push({ code: 'comparison_conflict', key, expected });
       }
       const sources = Array.isArray(check.sources) ? check.sources : [];
@@ -93,7 +106,7 @@ function auditCoverage(manifest, checks) {
   // A documented failure to find official information is not a completed verification.
   // Keep it distinct from missing records, but never allow it to certify all fields.
   const complete = !errors.length && !pending.length && !unresolved.length;
-  return { status: complete ? 'complete' : 'incomplete', complete, slot_count: manifest.length, check_count: seen.size, errors, pending, unresolved, manifest_independently_verified: false };
+  return { status: complete ? 'complete' : 'incomplete', complete, slot_count: manifest.length, check_count: seen.size, errors, pending, unresolved, comparisons, manifest_independently_verified: false };
 }
 function attachCoverageAudit(report) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError('report must be an object');
@@ -103,4 +116,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: auditCoverage(manifest, checks) };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, FIELDS };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS };
