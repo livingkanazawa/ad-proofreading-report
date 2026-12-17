@@ -36,3 +36,18 @@ test('missing applicable field reason is rejected', () => {
  const result = auditCoverage(slot, [{ slot_id: 'A', field: 'company_name', status: 'not_applicable' }]);
  assert.ok(result.errors.some(x => x.code === 'missing_not_applicable_reason'));
 });
+
+test('empty applicable fields cannot silently mark an advertiser complete', () => {
+ const r = auditCoverage([{slot_id:'A',advertiser:'Example',applicable_fields:[]}],[]);
+ assert.equal(r.complete,false);
+ assert.ok(r.errors.some(x=>x.code==='invalid_applicable_fields'));
+});
+test('missing advertiser identity prevents false completion', () => {
+ const r = auditCoverage([{slot_id:'A',applicable_fields:['company_name']}],[{slot_id:'A',field:'company_name',status:'verified',sources:[evidence]}]);
+ assert.equal(r.complete,false);
+ assert.ok(r.errors.some(x=>x.code==='missing_advertiser'));
+});
+test('checks outside declared applicable fields are rejected', () => {
+ const r = auditCoverage(slot,[{slot_id:'A',field:'company_name',status:'verified',sources:[evidence]},{slot_id:'A',field:'address',status:'verified',sources:[evidence]}]);
+ assert.ok(r.errors.some(x=>x.code==='check_outside_applicable_fields'));
+});
