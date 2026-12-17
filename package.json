@@ -4,7 +4,8 @@
   "private": true,
   "description": "広告校閲結果を表示・印刷するアプリ",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test test/*.test.js"
   },
   "engines": {
     "node": ">=22"
