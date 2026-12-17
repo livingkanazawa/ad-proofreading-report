@@ -14,6 +14,7 @@ function normalizeReport(raw) {
     summary: textValue(pick(raw,['summary','サマリー'],'記載なし')),
     passed: pick(raw,['passedItems','passed_items','問題なかった主な項目'],[]),
     verdict: textValue(pick(raw,['finalVerdict','final_verdict','最終判定'],'記載なし')),
+    audit: raw.audit_v4 || null,
     items: items.map(item => ({
       category:textValue(pick(item,['category','分類'],'未設定')),
       severity:textValue(pick(item,['severity','importance','重要度'],'未設定')),
@@ -32,6 +33,21 @@ function severityClass(value) { if (['高','要修正','high'].includes(value.to
 function element(tag, className, value) { const node=document.createElement(tag); if (className) node.className=className; if (value !== undefined) node.textContent=value; return node; }
 function field(label, value, className='') { const node=element('div',className); node.append(element('div','field-label',label),element('div','field-text',value)); return node; }
 function renderReport(report, filename) {
+  const auditSection=$('audit-v4-section');
+  if(auditSection){
+    const a=report.audit;
+    auditSection.hidden=false;
+    if(!a || a.status==='not_provided'){
+      set('audit-v4-status','照合台帳が未提出のため、全広告主の確認状況は不明です。');
+      set('audit-v4-detail','指摘事項が0件でも「全件確認済み」とは判定できません。');
+    } else {
+      set('audit-v4-status',a.complete?'提出された台帳内の照合記録は完了しています。':'照合記録が未完了、または不備があります。');
+      set('audit-v4-detail',`登録枠：${Number(a.slot_count)||0}、照合記録：${Number(a.check_count)||0}。原稿全枠の抽出網羅性は未検証です。`);
+    }
+    const list=$('audit-v4-pending'); list.replaceChildren();
+    const problems=[...(Array.isArray(a?.pending)?a.pending:[]),...(Array.isArray(a?.errors)?a.errors:[])];
+    if(problems.length){const ul=element('ul'); problems.slice(0,25).forEach(p=>ul.append(element('li','',`${p.key||p.slot_id||''}：${p.code||p.status||'未完了'}`))); if(problems.length>25)ul.append(element('li','',`ほか${problems.length-25}件`));list.append(ul);}
+  }
   set('project-name',report.projectName); set('original-filename',report.originalFilename); if ($('filename')) set('filename',filename); set('review-date',report.reviewedAt); set('summary',report.summary); set('verdict',report.verdict);
   set('high-count',report.items.filter(i=>severityClass(i.severity)==='high').length); set('check-count',report.items.filter(i=>severityClass(i.severity)==='check').length); set('total-count',report.items.length); set('items-count',`（${report.items.length}件）`);
   const cards=$('cards'); cards.replaceChildren();
