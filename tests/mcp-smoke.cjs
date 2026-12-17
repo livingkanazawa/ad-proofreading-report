@@ -49,6 +49,7 @@ async function run() {
     r=await call(await token({sub:'wrong'}),{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401);
     const good=await token(); const parts=good.split('.'); const forged=parts[0]+'.'+parts[1]+'.'+(parts[2][0]==='A'?'B':'A')+parts[2].slice(1); r=await call(forged,{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401); r=await call(good,{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,200); let body=await r.json(); assert.equal(body.result.tools[0].name,'create_proofreading_report'); assert.equal(body.result.tools[0]._meta.securitySchemes[0].type,'oauth2');
     r=await call(good,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'create_proofreading_report',arguments:{items:[],projectName:'test'}}}); assert.equal(r.status,200); body=await r.json(); assert.equal(body.result.structuredContent.reportUrl,base+'/reports/'+body.result.structuredContent.id);
+    assert.equal(body.result.structuredContent.readback,'verified');
     r=await fetch(endpoint+'/api/reports/'+body.result.structuredContent.id); assert.equal((await r.json()).projectName,'test');
     r=await fetch(endpoint+'/api/reports',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer rest-test'},body:JSON.stringify({items:[]})}); assert.equal(r.status,201);
     console.log('OK: real MCP SDK tools/list and tools/call, JWT signature/audience/expiry/user, REST save/get, auth routes');

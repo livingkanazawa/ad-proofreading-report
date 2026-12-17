@@ -16,4 +16,6 @@ jobs:
           node-version: '22'
       - run: npm install --no-audit --no-fund
       - run: npm test
+      - run: node tests/mcp-smoke.cjs
+      - run: python3 -m pip install pymupdf==1.26.6
       - run: python3 -m unittest discover -s test -p 'test_*.py'

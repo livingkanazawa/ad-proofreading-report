@@ -5,7 +5,10 @@ const { createRemoteJWKSet, jwtVerify } = require('jose');
 const { z } = require('zod');
 const express = require('express');
 
-module.exports = function mountMcp(app, { saveReport }) {
+const { isDeepStrictEqual } = require('node:util');
+const { attachCoverageAudit } = require('./v4/coverage-audit');
+
+module.exports = function mountMcp(app, { saveReport, readReport }) {
   const base = (process.env.MCP_BASE_URL || '').replace(/\/+$/, '');
   const supabaseUrl = (process.env.SUPABASE_URL || '').replace(/\/+$/, '');
   const issuer = `${supabaseUrl}/auth/v1`;
@@ -45,7 +48,7 @@ module.exports = function mountMcp(app, { saveReport }) {
   const source = z.object({ url: z.string(), checked_at: z.string(), claim: z.string() }).passthrough();
   const searchLog = z.object({ query: z.string(), checked_at: z.string(), outcome: z.string() }).passthrough();
   const slot = z.object({ slot_id: z.string(), advertiser: string, applicable_fields: z.array(z.string()).optional() }).passthrough();
-  const verification = z.object({ slot_id: z.string(), field: z.string(), status: z.string(), sources: z.array(source).optional(), search_log: z.array(searchLog).optional(), reason: string }).passthrough();
+  const verification = z.object({ slot_id: z.string(), field: z.string(), status: z.string(), printed_value: string, official_value: string, sources: z.array(source).optional(), search_log: z.array(searchLog).optional(), reason: string }).passthrough();
   app.all('/mcp', express.json({ limit: '10mb' }), authenticate, async (req, res) => {
     const server = new McpServer({ name: 'ad-proofreading-report', version: '1.0.0' });
     server.registerTool('create_proofreading_report', {
@@ -65,6 +68,14 @@ module.exports = function mountMcp(app, { saveReport }) {
       try {
         const id = await saveReport(data);
         const result = { id, reportUrl: `${base}/reports/${id}` };
+        // A retry after a successful write would create a duplicate.
+        try {
+          const stored = await readReport(id);
+          const expected = JSON.parse(JSON.stringify(attachCoverageAudit(data)));
+          result.readback = !stored ? 'missing' : isDeepStrictEqual(stored, expected) ? 'verified' : 'mismatch';
+        } catch {
+          result.readback = 'unavailable';
+        }
         return { content: [{ type: 'text', text: JSON.stringify(result) }], structuredContent: result };
       } catch (err) {
         console.error('MCP report save failed:', err.message);

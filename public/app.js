@@ -14,6 +14,7 @@ function normalizeReport(raw) {
     summary: textValue(pick(raw,['summary','サマリー'],'記載なし')),
     passed: pick(raw,['passedItems','passed_items','問題なかった主な項目'],[]),
     verdict: textValue(pick(raw,['finalVerdict','final_verdict','最終判定'],'記載なし')),
+    checks: Array.isArray(raw.verificationChecks) ? raw.verificationChecks : [],
     audit: raw.audit_v4 || null,
     items: items.map(item => ({
       category:textValue(pick(item,['category','分類'],'未設定')),
@@ -45,8 +46,29 @@ function renderReport(report, filename) {
       set('audit-v4-detail',`登録枠：${Number(a.slot_count)||0}、照合記録：${Number(a.check_count)||0}。原稿全枠の抽出網羅性は未検証です。`);
     }
     const list=$('audit-v4-pending'); list.replaceChildren();
-    const problems=[...(Array.isArray(a?.pending)?a.pending:[]),...(Array.isArray(a?.errors)?a.errors:[])];
-    if(problems.length){const ul=element('ul'); problems.slice(0,25).forEach(p=>ul.append(element('li','',`${p.key||p.slot_id||''}：${p.code||p.status||'未完了'}`))); if(problems.length>25)ul.append(element('li','',`ほか${problems.length-25}件`));list.append(ul);}
+    const labels = {comparison_conflict:'原稿値と公式値が判定と矛盾', verified:'一致', discrepancy:'相違', not_applicable:'対象外', missing_check:'未調査（記録なし）', not_started:'未調査', searching:'調査中', blocked:'調査中断',
+      insufficient_evidence:'根拠不足', missing_evidence:'根拠不足', unverifiable:'照合不能', not_found:'調査済み・情報未発見',
+      insufficient_search_log:'検索記録不足', missing_advertiser:'広告主名未入力'};
+    const problems=[...(Array.isArray(a?.unresolved)?a.unresolved:[]),...(Array.isArray(a?.pending)?a.pending:[]),...(Array.isArray(a?.errors)?a.errors:[])];
+    if(problems.length){const ul=element('ul'); problems.slice(0,25).forEach(p=>ul.append(element('li','',`${p.key||p.slot_id||''}：${labels[p.status]||labels[p.code]||p.code||'未完了'}`))); if(problems.length>25)ul.append(element('li','',`ほか${problems.length-25}件`));list.append(ul);}
+    if (report.checks.length) {
+      const details = element('details');
+      details.append(element('summary', '', '項目別の照合結果と根拠'));
+      const fields = {company_name:'企業名',representative:'代表者',title:'役職',address:'住所',phone:'電話番号'};
+      for (const check of report.checks) {
+        if (!check) continue;
+        const row = element('div');
+        row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}　${labels[check.status] || check.status}`));
+        if (check.printed_value || check.official_value) {
+          row.append(element('p','',`原稿「${check.printed_value || ''}」／公式「${check.official_value || ''}」`));
+        }
+        for (const source of Array.isArray(check.sources) ? check.sources : []) {
+          if (source) row.append(element('p','',`${source.checked_at}　${source.claim}　${source.url}`));
+        }
+        details.append(row);
+      }
+      list.append(details);
+    }
   }
   set('project-name',report.projectName); set('original-filename',report.originalFilename); if ($('filename')) set('filename',filename); set('review-date',report.reviewedAt); set('summary',report.summary); set('verdict',report.verdict);
   set('high-count',report.items.filter(i=>severityClass(i.severity)==='high').length); set('check-count',report.items.filter(i=>severityClass(i.severity)==='check').length); set('total-count',report.items.length); set('items-count',`（${report.items.length}件）`);

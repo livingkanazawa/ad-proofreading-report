@@ -48,5 +48,43 @@ class InventoryTests(unittest.TestCase):
                 sys.modules["fitz"] = original
 
 
+
+
+class LayoutTests(unittest.TestCase):
+    def test_vertical_tsv_position(self):
+        import fitz
+        from unittest.mock import patch
+        tsv = "level\tleft\ttop\twidth\theight\ttext\n5\t100\t50\t50\t100\t株\n"
+        with fitz.open() as doc, patch.object(inventory.subprocess, "run") as run:
+            run.return_value.stdout = tsv.encode()
+            page = doc.new_page(width=72, height=72)
+            point, text = inventory.vertical_words(page)[0]
+            self.assertEqual(text, "株")
+            self.assertEqual(point, fitz.Point(30, 24))
+
+    def test_mixed_layout(self):
+        import fitz
+        with tempfile.TemporaryDirectory() as folder, fitz.open() as doc:
+            page = doc.new_page()
+            for x, name in [(10, "LEFT"), (230, "RIGHT")]:
+                page.draw_rect((x, 10, x+200, 200))
+                page.insert_text((x+10, 50), name)
+            page.insert_text((100, 170), "VERTICAL", rotate=90)
+            pix = fitz.Pixmap(fitz.csRGB, (0, 0, 80, 80), False)
+            pix.clear_with(100)
+            page.insert_image((20, 300, 100, 380), pixmap=pix)
+            doc.new_page()
+            path = Path(folder) / "layout.pdf"
+            doc.save(path)
+            result = inventory.extract_inventory(path)
+            first, blank = result["pages"]
+            left, right, logo = first["slot_candidates"]
+            self.assertTrue(first["requires_visual_review"])
+            self.assertTrue(any(line["vertical"] for line in left["lines"]))
+            self.assertEqual([line["text"] for line in right["lines"]], ["RIGHT"])
+            self.assertEqual(logo["kinds"], ["image"])
+            self.assertEqual(blank["slot_candidates"][0]["kinds"], ["page"])
+            self.assertEqual(len(inventory.draft(result)["verificationChecks"]), 20)
+
 if __name__ == "__main__":
     unittest.main()

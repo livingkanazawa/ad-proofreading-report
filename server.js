@@ -51,7 +51,12 @@ app.get('/vendor/supabase.js', (req, res) => res.sendFile(path.join(__dirname, '
 for (const route of ['/login', '/oauth/consent']) {
   app.get(route, (req, res) => { res.set('Cache-Control', 'no-store'); res.set('Referrer-Policy', 'no-referrer'); res.sendFile(path.join(__dirname, 'public', 'auth.html')); });
 }
-require('./mcp')(app, { saveReport });
+async function readReport(id) {
+  if (!uuidPattern.test(id)) throw new Error('Invalid report ID');
+  const rows = await supabaseRequest(`?id=eq.${id}&select=report&limit=1`);
+  return rows[0]?.report;
+}
+require('./mcp')(app, { saveReport, readReport });
 app.post('/api/reports', (req, res, next) => {
   if (!process.env.REPORT_API_KEY) return res.status(503).json({ error: 'API authentication is not configured.' });
   if (!authorized(req)) return res.status(401).json({ error: 'Invalid or missing API key.' });
@@ -70,9 +75,9 @@ app.post('/api/reports', (req, res, next) => {
 app.get('/api/reports/:id', async (req, res) => {
   if (!uuidPattern.test(req.params.id)) return res.status(404).json({ error: 'Report not found.' });
   try {
-    const rows = await supabaseRequest(`?id=eq.${req.params.id}&select=report&limit=1`);
-    if (!rows.length) return res.status(404).json({ error: 'Report not found.' });
-    return res.json(rows[0].report);
+    const report = await readReport(req.params.id);
+    if (!report) return res.status(404).json({ error: 'Report not found.' });
+    return res.json(report);
   } catch (err) {
     console.error('Report retrieval failed:', err.message);
     return res.status(503).json({ error: 'Report storage is unavailable. Please try again later.' });

@@ -6,12 +6,39 @@
  */
 const FIELDS = ['company_name', 'representative', 'title', 'address', 'phone'];
 const TERMINAL = new Set(['verified', 'discrepancy', 'not_found', 'not_applicable']);
-const STATES = new Set([...TERMINAL, 'not_started', 'searching', 'blocked']);
+const STATES = new Set([...TERMINAL, 'not_started', 'searching', 'blocked', 'insufficient_evidence', 'unverifiable']);
+const nonempty = value => typeof value === 'string' && !!value.trim();
+function validDate(value) {
+  if (!nonempty(value) || !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))?$/.test(value)) return false;
+  const day = value.slice(0, 10);
+  return Number.isFinite(Date.parse(value)) && new Date(day).toISOString().startsWith(day);
+}
+function validSource(source) {
+  if (!nonempty(source?.claim) || !validDate(source.checked_at) ||
+      !nonempty(source.url) || !/^https?:\/\/[^/\s]/i.test(source.url) || /\s/.test(source.url)) return false;
+  try {
+    const url = new URL(source.url);
+    return !!url.hostname && !url.username && !url.password;
+  } catch { return false; }
+}
+function compareField(field, printed, official) {
+  if (!nonempty(printed) || !nonempty(official)) return 'unverifiable';
+  const normalize = value => value.trim().replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
+  let a = normalize(printed), b = normalize(official);
+  if (field === 'phone') {
+    const digits = value => value.replace(/[\s()（）‐‑－-]/g, '');
+    a = digits(a);
+    b = digits(b);
+    if (!/^\d+$/.test(a) || !/^\d+$/.test(b)) return 'unverifiable';
+  }
+  return a === b ? 'verified' : 'discrepancy';
+}
+
 function auditCoverage(manifest, checks) {
   if (!Array.isArray(manifest) || !Array.isArray(checks)) {
     return { status: 'incomplete', complete: false, errors: [{ code: 'invalid_input' }], pending: [] };
   }
-  const errors = [], pending = [], ids = new Set(), seen = new Set();
+  const errors = [], pending = [], unresolved = [], ids = new Set(), seen = new Set();
   for (const slot of manifest) {
     if (!slot || typeof slot.slot_id !== 'string' || !slot.slot_id.trim() || ids.has(slot.slot_id)) {
       errors.push({ code: 'invalid_or_duplicate_slot', slot_id: slot?.slot_id });
@@ -30,14 +57,19 @@ function auditCoverage(manifest, checks) {
     seen.add(key);
     if (!TERMINAL.has(check.status)) pending.push({ code: 'unfinished', key, status: check.status });
     if (check.status === 'verified' || check.status === 'discrepancy') {
+      if (check.printed_value !== undefined || check.official_value !== undefined) {
+        const expected = compareField(check.field, check.printed_value, check.official_value);
+        if (expected !== check.status) errors.push({ code: 'comparison_conflict', key, expected });
+      }
       const sources = Array.isArray(check.sources) ? check.sources : [];
-      if (!sources.some(s => s && /^https?:\/\/[^\s/]+/i.test(s.url || '') && /^\d{4}-\d{2}-\d{2}$/.test(s.checked_at || '') && typeof s.claim === 'string' && s.claim.trim())) {
+      if (!sources.some(validSource)) {
         errors.push({ code: 'missing_evidence', key });
       }
     }
     if (check.status === 'not_found') {
+      unresolved.push({ key, status: check.status });
       const logs = Array.isArray(check.search_log) ? check.search_log : [];
-      const distinct = new Set(logs.filter(x => x && x.query && x.checked_at && x.outcome).map(x => x.query.trim()));
+      const distinct = new Set(logs.filter(x => nonempty(x?.query) && validDate(x.checked_at) && nonempty(x.outcome)).map(x => x.query.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()));
       if (distinct.size < 2) errors.push({ code: 'insufficient_search_log', key });
     }
     if (check.status === 'not_applicable' && !(typeof check.reason === 'string' && check.reason.trim())) {
@@ -59,7 +91,7 @@ function auditCoverage(manifest, checks) {
     }
   }
   const complete = !errors.length && !pending.length;
-  return { status: complete ? 'complete' : 'incomplete', complete, slot_count: manifest.length, check_count: seen.size, errors, pending, manifest_independently_verified: false };
+  return { status: complete ? 'complete' : 'incomplete', complete, slot_count: manifest.length, check_count: seen.size, errors, pending, unresolved, manifest_independently_verified: false };
 }
 function attachCoverageAudit(report) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError('report must be an object');
@@ -69,4 +101,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: auditCoverage(manifest, checks) };
 }
-module.exports = { auditCoverage, attachCoverageAudit, FIELDS };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, FIELDS };

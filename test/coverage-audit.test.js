@@ -51,3 +51,32 @@ test('checks outside declared applicable fields are rejected', () => {
  const r = auditCoverage(slot,[{slot_id:'A',field:'company_name',status:'verified',sources:[evidence]},{slot_id:'A',field:'address',status:'verified',sources:[evidence]}]);
  assert.ok(r.errors.some(x=>x.code==='check_outside_applicable_fields'));
 });
+
+test('accept timezone timestamps and reject invalid calendar dates and URLs', () => {
+  const valid = source => auditCoverage(slot, [{slot_id:'A',field:'company_name',status:'verified',sources:[source]}]).complete;
+  assert.ok(valid({...evidence, checked_at:'2026-04-01T09:30:00+09:00'}));
+  assert.ok(!valid({...evidence, checked_at:'2026-02-29'}));
+  assert.ok(!valid({...evidence, url:'https://example.org:bad'}));
+});
+test('unresolved statuses stay distinct', () => {
+  for (const status of ['not_started','insufficient_evidence','unverifiable']) {
+    const result = auditCoverage(slot, [{slot_id:'A',field:'company_name',status}]);
+    assert.equal(result.pending[0].status,status);
+    assert.equal(result.complete,false);
+  }
+});
+test('searches require usable independent logs and retain unresolved result', () => {
+  const audit = queries => auditCoverage(slot, [{slot_id:'A',field:'company_name',status:'not_found',
+    search_log:queries.map(query=>({query, checked_at:'2026-01-01', outcome:'none'}))}]);
+  assert.equal(audit([42,' ABC','ＡＢＣ',' ']).complete,false);
+  assert.equal(audit(['abc','def']).unresolved[0].key,'A:company_name');
+});
+test('paired values cannot conceal discrepancies, including Japanese name variants', () => {
+  const {compareField} = require('../v4/coverage-audit');
+  assert.equal(compareField('phone','０３（１２３４）５６７８','03-1234-5678'),'verified');
+  assert.equal(compareField('phone','---','-'),'unverifiable');
+  assert.equal(compareField('representative','髙橋','高橋'),'discrepancy');
+  const r = auditCoverage(slot,[{slot_id:'A',field:'company_name',status:'verified',sources:[evidence],
+    printed_value:'株式会社例',official_value:'例株式会社'}]);
+  assert.equal(r.errors[0].code,'comparison_conflict');
+});
