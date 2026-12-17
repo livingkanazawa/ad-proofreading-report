@@ -1,0 +1,9 @@
+{
+  "document_id":"demo-blind-1","dataset":"synthetic","reviewer":"synthetic-fixture","reviewed_at":"2026-01-03T09:00:00+09:00",
+  "ads":[
+    {"page":1,"bbox":[0,0,200,100],"advertiser":"見本株式会社","text":"見本株式会社 高橋 春の売売",
+     "errors":[{"field":"representative","original":"高橋","suggestion":"髙橋"},{"field":"typo","original":"売売","suggestion":"売出"}]},
+    {"page":1,"bbox":[200,0,400,100],"advertiser":"見本商店","text":"見本商店","errors":[]},
+    {"page":1,"bbox":[0,100,200,200],"advertiser":"例示商事","text":"例示商事","errors":[{"field":"address","original":"南町","suggestion":"北町"}]}
+  ]
+}

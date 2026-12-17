@@ -1,0 +1,17 @@
+{
+  "document_id":"demo-blind-1","reviewedAt":"2026-01-02T10:00:00+09:00",
+  "slots":[
+    {"slot_id":"A","page":1,"bbox":[0,0,200,100],"advertiser":"見本株式会社","review":"approved","extraction_confidence":0.93,"ocr_text":"見本株式会社 高橋 春の売売"},
+    {"slot_id":"B","page":1,"bbox":[200,0,400,100],"advertiser":"","review":"candidate","extraction_confidence":0.3,"flags":["ambiguous_logo"],"ocr_text":""},
+    {"slot_id":"C","page":1,"bbox":[0,200,100,260],"advertiser":"架空広告","review":"candidate","extraction_confidence":null,"ocr_text":"架空広告"}
+  ],
+  "facts":[
+    {"slot_id":"A","field":"representative","printed_value":"高橋","official_value":"髙橋","verification_confidence":0.95,
+     "sources":[{"url":"https://example.invalid/about","checked_at":"2026-01-02T09:00:00+09:00","claim":"代表者は髙橋"}]},
+    {"slot_id":"A","field":"phone","unavailable":"unverifiable","reason":"公式資料の閲覧不可"}
+  ],
+  "edits":[
+    {"slot_id":"A","field":"typo","original":"売売","suggestion":"売出","reason":"同じ字が重複","reviewer":"ai"},
+    {"slot_id":"A","field":"omission","original":"春の","suggestion":"春の大","reason":"見出しを要確認","reviewer":"ai"}
+  ]
+}

@@ -116,4 +116,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: auditCoverage(manifest, checks) };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, validSource, validDate };

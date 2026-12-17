@@ -1,0 +1,103 @@
+'use strict';
+const { z } = require('zod');
+const { FIELDS, explainComparison, attachCoverageAudit, validSource, validDate } = require('./coverage-audit');
+
+const text = z.string().max(2048);
+const required = z.string().trim().min(1).max(2048);
+const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
+const probability = z.number().min(0).max(1);
+const source = z.object({ url: required, checked_at: required, claim: required }).strict();
+const evidence = {
+  sources: z.array(source).max(8).default([]),
+  verification_confidence: probability.nullable().default(null)
+};
+const slot = z.object({
+  slot_id: id, page: z.number().int().positive(),
+  bbox: z.array(z.number().finite().nonnegative()).length(4),
+  advertiser: text, review: z.enum(['candidate', 'approved', 'rejected']),
+  extraction_confidence: probability.nullable(), flags: z.array(text).max(32).default([]),
+  ocr_text: z.string().max(16000).nullable().default(null),
+  original_text: z.string().max(16000).default('')
+}).strict();
+const fact = z.object({
+  slot_id: id, field: z.enum(FIELDS), printed_value: text.optional(), official_value: text.optional(),
+  unavailable: z.enum(['not_found','unverifiable','not_started','not_applicable']).optional(),
+  reason: text.optional(), ...evidence,
+  search_log: z.array(z.object({ query: required, checked_at: required, outcome: required })).max(10).optional()
+}).strict();
+const edit = z.object({
+  slot_id: id, field: z.enum(['typo','omission']), original: text, suggestion: required,
+  reason: required, reviewer: z.enum(['ai','human']), ...evidence
+}).strict();
+const input = {
+  document_id: id, reviewedAt: required, slots: z.array(slot).min(1).max(200),
+  facts: z.array(fact).max(1000).default([]), edits: z.array(edit).max(500).default([])
+};
+
+function proofread(raw) {
+  if (Buffer.byteLength(JSON.stringify(raw)) > 512 * 1024) throw Error('payload_limit');
+  const data = z.object(input).strict().parse(raw);
+  if (!validDate(data.reviewedAt)) throw Error('invalid_review_time');
+  const slots = new Map(), facts = new Map(), items = [], verificationChecks = [];
+  const reviewRequired = [];
+  for (const s of data.slots) {
+    const [x,y,r,b] = s.bbox;
+    if (slots.has(s.slot_id) || x >= r || y >= b) throw Error('invalid_slot');
+    if (s.review === 'approved' && !s.advertiser.trim()) throw Error('missing_identity');
+    slots.set(s.slot_id, s);
+    if (s.review === 'candidate' || (s.review === 'approved' &&
+        (s.extraction_confidence === null || s.extraction_confidence < .6 || s.flags.length))) {
+      reviewRequired.push(s.slot_id);
+    }
+  }
+  const manifest = data.slots.filter(s => s.review !== 'rejected');
+  for (const entry of [...data.facts, ...data.edits]) {
+    if (slots.get(entry.slot_id)?.review !== 'approved') throw Error('unapproved_reference');
+    if (!entry.sources.every(validSource)) throw Error('invalid_source');
+  }
+  for (const f of data.facts) {
+    const key = f.slot_id + ':' + f.field;
+    if (facts.has(key) || (f.unavailable && f.official_value?.trim())) throw Error('conflicting_fact');
+    facts.set(key, f);
+  }
+
+  function finding(s, entry, original, suggestion, reason, origin) {
+    items.push({
+      slot_id: s.slot_id, page: s.page, bbox: s.bbox, location: `p.${s.page} ${s.slot_id} ${s.advertiser}`,
+      category: entry.field, severity: '要確認', status: '要確認', original, suggestion, reason,
+      problem: origin === 'comparison' ? '原稿と提示された公式値に相違があります' : reason,
+      origin, extraction_confidence: s.extraction_confidence,
+      verification_confidence: entry.verification_confidence, sources: entry.sources,
+      reviewed_at: data.reviewedAt
+    });
+  }
+  for (const s of manifest) {
+    for (const field of FIELDS) {
+      const f = facts.get(s.slot_id + ':' + field);
+      const check = { slot_id: s.slot_id, field, status: 'not_started' };
+      if (f) {
+        const { unavailable, ...record } = f;
+        Object.assign(check, record);
+        if (unavailable) check.status = unavailable;
+        else if (!f.sources.length) check.status = 'insufficient_evidence';
+        else {
+          Object.assign(check, explainComparison(field, f.printed_value, f.official_value));
+          if (check.status === 'discrepancy') finding(s, f, f.printed_value, f.official_value, check.reason, 'comparison');
+        }
+      }
+      verificationChecks.push(check);
+    }
+  }
+  for (const e of data.edits) {
+    if (e.original === e.suggestion || (e.field === 'typo' && !e.original.trim())) throw Error('invalid_edit');
+    finding(slots.get(e.slot_id), e, e.original, e.suggestion, e.reason, e.reviewer);
+  }
+  const report = attachCoverageAudit({
+    projectName: data.document_id, reviewedAt: data.reviewedAt, advertiserManifest: manifest,
+    verificationChecks, items, finalVerdict: '要確認（原稿全枠の網羅性と指摘内容は人が確認してください）'
+  });
+  return { document_id: data.document_id, report, reviewRequired,
+    rejected: data.slots.filter(s => s.review === 'rejected'), manifest_verified: false };
+}
+
+module.exports = { input, proofread };

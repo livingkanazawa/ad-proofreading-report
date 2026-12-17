@@ -48,6 +48,32 @@ async function run() {
     r=await call(await token({exp:'-1s'}),{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401);
     r=await call(await token({sub:'wrong'}),{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401);
     const good=await token(); const parts=good.split('.'); const forged=parts[0]+'.'+parts[1]+'.'+(parts[2][0]==='A'?'B':'A')+parts[2].slice(1); r=await call(forged,{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,401); r=await call(good,{jsonrpc:'2.0',id:1,method:'tools/list'}); assert.equal(r.status,200); let body=await r.json(); assert.equal(body.result.tools[0].name,'create_proofreading_report'); assert.equal(body.result.tools[0]._meta.securitySchemes[0].type,'oauth2');
+    const tool = body.result.tools.find(t=>t.name==='proofread_advertisement_v4');
+    assert.equal(tool.annotations.readOnlyHint,true);
+    const review = {jsonrpc:'2.0',id:10,method:'tools/call',params:{name:tool.name,arguments:require('../test/fixtures/review.json')}};
+    const denied = await (await anonCall(review)).json();
+    assert.equal(denied.result.isError,true);
+    assert.ok(denied.result._meta['mcp/www_authenticate']);
+    const run = async payload => (await (await call(good,payload)).json()).result;
+    const output = await run(review);
+    assert.ok(output.structuredContent,JSON.stringify(output.content));
+    assert.deepEqual(await run(review),output);
+    const invalid = structuredClone(review);
+    invalid.params.arguments.facts[0].slot_id = 'unknown';
+    assert.equal((await run(invalid)).isError,true);
+    const oversized = structuredClone(review);
+    oversized.params.arguments.slots = Array.from({length:40}, (_, i) => ({
+      ...review.params.arguments.slots[0], slot_id:'S'+i, original_text:'x'.repeat(15000)
+    }));
+    oversized.params.arguments.facts = [];
+    oversized.params.arguments.edits = [];
+    assert.match((await run(oversized)).content[0].text,/payload_limit/);
+    assert.equal(records.size,0);
+    const report = output.structuredContent.report;
+    const saved = await run({...review,params:{name:'create_proofreading_report',arguments:report}});
+    assert.equal(saved.structuredContent.readback,'verified');
+    assert.deepEqual(records.get(saved.structuredContent.id),report);
+    assert.equal(records.size,1);
     r=await call(good,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'create_proofreading_report',arguments:{items:[],projectName:'test'}}}); assert.equal(r.status,200); body=await r.json(); assert.equal(body.result.structuredContent.reportUrl,base+'/reports/'+body.result.structuredContent.id);
     assert.equal(body.result.structuredContent.readback,'verified');
     r=await fetch(endpoint+'/api/reports/'+body.result.structuredContent.id); assert.equal((await r.json()).projectName,'test');
