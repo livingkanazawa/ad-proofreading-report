@@ -3,6 +3,7 @@ const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
 const app = express();
+const { attachCoverageAudit } = require('./v4/coverage-audit');
 app.disable('x-powered-by');
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -34,6 +35,7 @@ async function supabaseRequest(query, options = {}) {
   return text ? JSON.parse(text) : null;
 }
 async function saveReport(report) {
+  report = attachCoverageAudit(report);
   const id = crypto.randomUUID();
   await supabaseRequest('', { method: 'POST', headers: { Prefer: 'return=minimal' }, body: JSON.stringify({ id, report }) });
   return id;
