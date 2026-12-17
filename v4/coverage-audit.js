@@ -57,7 +57,9 @@ function auditCoverage(manifest, checks) {
     seen.add(key);
     if (!TERMINAL.has(check.status)) pending.push({ code: 'unfinished', key, status: check.status });
     if (check.status === 'verified' || check.status === 'discrepancy') {
-      if (check.printed_value !== undefined || check.official_value !== undefined) {
+      if (check.printed_value === undefined || check.official_value === undefined) {
+        errors.push({ code: 'missing_comparison_values', key });
+      } else {
         const expected = compareField(check.field, check.printed_value, check.official_value);
         if (expected !== check.status) errors.push({ code: 'comparison_conflict', key, expected });
       }
@@ -90,7 +92,9 @@ function auditCoverage(manifest, checks) {
       if (!seen.has(key)) pending.push({ code: 'missing_check', key });
     }
   }
-  const complete = !errors.length && !pending.length;
+  // A documented failure to find official information is not a completed verification.
+  // Keep it distinct from missing records, but never allow it to certify all fields.
+  const complete = !errors.length && !pending.length && !unresolved.length;
   return { status: complete ? 'complete' : 'incomplete', complete, slot_count: manifest.length, check_count: seen.size, errors, pending, unresolved, manifest_independently_verified: false };
 }
 function attachCoverageAudit(report) {
