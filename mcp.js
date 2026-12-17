@@ -42,12 +42,16 @@ module.exports = function mountMcp(app, { saveReport }) {
   }
   const string = z.string().optional();
   const item = z.object({ category: string, severity: string, location: string, original: string, problem: string, suggestion: string, reason: string, status: string });
+  const source = z.object({ url: z.string(), checked_at: z.string(), claim: z.string() }).passthrough();
+  const searchLog = z.object({ query: z.string(), checked_at: z.string(), outcome: z.string() }).passthrough();
+  const slot = z.object({ slot_id: z.string(), advertiser: string, applicable_fields: z.array(z.string()).optional() }).passthrough();
+  const verification = z.object({ slot_id: z.string(), field: z.string(), status: z.string(), sources: z.array(source).optional(), search_log: z.array(searchLog).optional(), reason: string }).passthrough();
   app.all('/mcp', express.json({ limit: '10mb' }), authenticate, async (req, res) => {
     const server = new McpServer({ name: 'ad-proofreading-report', version: '1.0.0' });
     server.registerTool('create_proofreading_report', {
       title: '広告校閲レポートを登録',
       description: '広告原稿の校閲結果を保存し、閲覧用レポートURLを発行します。',
-      inputSchema: { projectName: string, originalFilename: string, reviewedAt: string, summary: string, items: z.array(item), passedItems: z.array(z.string()).optional(), finalVerdict: string },
+      inputSchema: { projectName: string, originalFilename: string, reviewedAt: string, summary: string, items: z.array(item), passedItems: z.array(z.string()).optional(), finalVerdict: string, advertiserManifest: z.array(slot).optional(), verificationChecks: z.array(verification).optional() },
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: [] }] },
       annotations: { title: '広告校閲レポートを登録', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     }, async data => {
