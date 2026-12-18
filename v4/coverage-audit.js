@@ -111,9 +111,24 @@ function auditCoverage(manifest, checks) {
 function attachCoverageAudit(report) {
   if (!report || typeof report !== 'object' || Array.isArray(report)) throw new TypeError('report must be an object');
   const manifest = report.advertiserManifest, checks = report.verificationChecks;
-  if (manifest === undefined && checks === undefined) {
-    return { ...report, audit_v4: { status: 'not_provided', complete: false, manifest_independently_verified: false } };
+  const audit = manifest === undefined && checks === undefined
+    ? { status: 'not_provided', complete: false, manifest_independently_verified: false }
+    : auditCoverage(manifest, checks);
+  // The supplied manifest is never independently compared with every PDF page.
+  // Even a complete field checklist cannot certify the whole advertisement.
+  if (!audit.complete || !audit.manifest_independently_verified) {
+    const note = '【システム監査】PDF全枠の網羅性を独立確認できていないため、校閲未完了です。外部照合の実施状況は監査データを参照してください。';
+    const summary = typeof report.summary === 'string' ? report.summary : '';
+    const originalFinalVerdict = typeof report.originalFinalVerdict === 'string'
+      ? report.originalFinalVerdict : (typeof report.finalVerdict === 'string' ? report.finalVerdict : '');
+    return {
+      ...report,
+      finalVerdict: '掲載保留・校閲未完了',
+      originalFinalVerdict,
+      summary: summary.includes(note) ? summary : [summary, note].filter(Boolean).join('\n'),
+      audit_v4: audit
+    };
   }
-  return { ...report, audit_v4: auditCoverage(manifest, checks) };
+  return { ...report, audit_v4: audit };
 }
 module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, validSource, validDate };
