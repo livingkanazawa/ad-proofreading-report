@@ -57,3 +57,7 @@
 5. `node tools/staging-hook.cjs` は検証用SQLを標準出力に生成するだけで、接続も実行もしない。管理者が対象プロジェクトとSQLをレビュー後、承認された新規DBにのみ schema.sql と生成SQLを適用し、Custom Access Token Hook に v4_staging_access_token_hook を指定する。OAuthの同意画面は検証ホストの /oauth/consent。既存関数があれば停止する。JWTはES256またはRS256、発行元は検証用SUPABASE_URL/auth/v1、audは検証用MCP_BASE_URL/mcp。設定変更後は再認証する。
 6. 公開前に保存先、TLS、アクセス制御、入口のレート制限、本文・認証ヘッダーを記録しないログ設定、保存期限と削除責任者を確認する。アプリ独自のレート制限・期限削除は未実装。保存済みURLはIDを知る人が閲覧可能。実顧客データは使用しない。MCP全体のJSON上限は10 MiB、校閲512 KiB、転記256 KiB。
 7. [接続試験](CHATGPT.md#接続試験手順)を実施する。想定外の書き込み、本番URL混入、認証失敗時の処理継続があれば公開を中止する。
+
+## 任意の候補検索
+
+既定は外部検索なし。追加設定を使用する場合だけ BRAVE_SEARCH_API_KEY と V4_SEARCH_NAMES を両方、管理者が承認した設定に入れて再度フィンガープリントを確認する。検索を有効にするには python3 と外部通信の許可も必要。認証されていない research_advertisement_v4 の実行は拒否する。合成試験で課金上限、名前の許可リスト、通信先、取得ログ、DB書き込みゼロを確認する。手順は [ChatGPT連携](CHATGPT.md) を参照。

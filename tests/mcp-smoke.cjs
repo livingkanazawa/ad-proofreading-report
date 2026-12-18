@@ -62,6 +62,7 @@ async function run() {
     assert.equal(tool.annotations.readOnlyHint,true);
     const review = {jsonrpc:'2.0',id:10,method:'tools/call',params:{name:tool.name,arguments:require('../test/fixtures/review.json')}};
     const prepare = { ...review, params:{name:'prepare_ad_transcription_v4',arguments:require('../test/fixtures/transcription.json')} };
+    const discover = {...prepare,params:{...prepare.params,name:'research_advertisement_v4'}};
     const badAlgorithm = await new jose.SignJWT({client_id:fixture.MCP_ALLOWED_CLIENT_ID})
       .setProtectedHeader({alg:'HS256'}).setIssuer(issuer).setAudience(base+'/mcp').setSubject(user)
       .setExpirationTime('5m').sign(new Uint8Array(32));
@@ -72,7 +73,7 @@ async function run() {
     for (const options of [{issuer:'https://wrong.invalid/auth/v1'}, {aud:'wrong'}, {sub:'wrong'},
       {client:'wrong'}, {client:undefined}, {client:''}, {exp:'-1s'}]) badTokens.push(await token(options));
     for (const invalidToken of badTokens) {
-      for (const params of [review.params, prepare.params, {name:'create_proofreading_report',arguments:{items:[]}}]) {
+      for (const params of [review.params, prepare.params, discover.params, {name:'create_proofreading_report',arguments:{items:[]}}]) {
         const rejected = await call(invalidToken,{...review,params});
         assert.equal(rejected.status,401);
         assert.match(rejected.headers.get('www-authenticate'),/invalid_token/);
@@ -83,6 +84,12 @@ async function run() {
     assert.ok(denied.result._meta['mcp/www_authenticate']);
     const run = async payload => (await (await call(good,payload)).json()).result;
     assert.equal((await (await anonCall(prepare)).json()).result.isError,true);
+    assert.equal((await (await anonCall(discover)).json()).result.isError,true);
+    const research = (await run(discover)).structuredContent;
+    assert.equal(research.discovery[0].state,'disabled');
+    assert.equal(research.report.verificationChecks.length,15);
+    assert.equal(research.report.audit_v4.complete,false);
+    assert.equal(storageCalls,0);
     const draft = (await run(prepare)).structuredContent;
     assert.equal(draft.slots.length,3);
     assert.ok(draft.slots.every(s => s.review === 'candidate' && s.extraction_confidence === null));

@@ -11,8 +11,13 @@ function requireSetting(ok, name) {
   if (!ok) throw new Error('Invalid staging configuration: ' + name);
 }
 
+function settings(env) {
+  if (env.V4_SEARCH_NAMES === undefined && env.BRAVE_SEARCH_API_KEY === undefined) return fields;
+  return [...fields,'V4_SEARCH_NAMES','BRAVE_SEARCH_API_KEY'];
+}
+
 function fingerprint(env) {
-  const values = fields.map(name => [name, env[name]]);
+  const values = settings(env).map(name => [name, env[name]]);
   return createHash('sha256').update(JSON.stringify(['v4-development', ...values])).digest('hex');
 }
 
@@ -36,17 +41,23 @@ function checkStaging(env, enrol = false) {
   requireSetting(/^sb_publishable_[A-Za-z0-9_-]{20,}$/.test(env.SUPABASE_PUBLISHABLE_KEY), 'SUPABASE_PUBLISHABLE_KEY');
   requireSetting(env.REPORT_API_KEY.length >= 32 && !env.REPORT_API_KEY.startsWith('sb_') &&
     fields.slice(0,-1).every(k => env[k] !== env.REPORT_API_KEY), 'REPORT_API_KEY');
+  if (settings(env) !== fields) {
+    requireSetting(typeof env.BRAVE_SEARCH_API_KEY === 'string' && /^\S{16,256}$/.test(env.BRAVE_SEARCH_API_KEY)
+      && !fields.some(k=>env[k]===env.BRAVE_SEARCH_API_KEY), 'BRAVE_SEARCH_API_KEY');
+    requireSetting(typeof env.V4_SEARCH_NAMES === 'string' && !!env.V4_SEARCH_NAMES.trim()
+      && env.V4_SEARCH_NAMES.length <= 10000, 'V4_SEARCH_NAMES');
+  }
   const pin = fingerprint(env);
   if (!enrol) requireSetting(pin === env.STAGING_APPROVED_SHA256, 'STAGING_APPROVED_SHA256');
   return pin;
 }
 
 function startup(env) {
-  const configured = fields.some(k => env[k] !== undefined) || env.APP_ENV !== undefined ||
+  const configured = settings(env).some(k => env[k] !== undefined) || env.APP_ENV !== undefined ||
     env.STAGING_APPROVED_SHA256 !== undefined || env.RENDER || env.RENDER_GIT_BRANCH ||
     env.NODE_ENV === 'production';
   if (configured) checkStaging(env);
-  return Object.freeze(Object.fromEntries(fields.map(name => [name, env[name]])));
+  return Object.freeze(Object.fromEntries(settings(env).map(name => [name, env[name]])));
 }
 
 if (require.main === module) {

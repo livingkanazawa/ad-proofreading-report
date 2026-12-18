@@ -3,6 +3,7 @@
 const pick = (obj, keys, fallback = '') => { for (const key of keys) if (obj[key] !== undefined && obj[key] !== null) return obj[key]; return fallback; };
 const textValue = value => Array.isArray(value) ? value.map(textValue).join('\n') : typeof value === 'object' && value !== null ? JSON.stringify(value) : String(value ?? '');
 function normalizeReport(raw) {
+  if (raw?.report && Array.isArray(raw.discovery) && !raw.items) raw = raw.report;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw new Error('JSONのトップレベルはオブジェクトにしてください。');
   const items = pick(raw, ['items','findings','issues','指摘事項'], null);
   if (!Array.isArray(items)) throw new Error('指摘事項の配列（items）が見つかりません。READMEとサンプルJSONを確認してください。');
@@ -64,6 +65,11 @@ function renderReport(report, filename) {
         const row = element('div');
         row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}　${labels[check.status] || check.status}`));
         if (check.reason) row.append(element('p','',check.reason));
+        if (check.field === 'company_name' && Array.isArray(check.search_log)) {
+          for (const log of check.search_log) {
+            if (log) row.append(element('p','',`調査記録　${log.checked_at}　${log.query}　${log.outcome}`));
+          }
+        }
         if (check.printed_value || check.official_value) {
           row.append(element('p','',`原稿「${check.printed_value || ''}」／公式「${check.official_value || ''}」`));
         }
