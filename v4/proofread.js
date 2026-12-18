@@ -80,6 +80,14 @@ function proofread(raw) {
         Object.assign(check, record);
         if (unavailable) check.status = unavailable;
         else if (!f.sources.length) check.status = 'insufficient_evidence';
+        // A supplied printed value must be traceable to the approved ad transcription.
+        // Do not certify a field when the purported ad text is absent or mismatched.
+        else if (!f.printed_value?.trim() || !s.original_text?.trim() ||
+                 !s.original_text.normalize('NFKC').includes(f.printed_value.trim().normalize('NFKC'))) {
+          check.status = 'insufficient_evidence';
+          check.reason = '原稿転記に照合対象の印字値が見つかりません。PDF画像と転記内容を再確認してください';
+          reviewRequired.push(s.slot_id);
+        }
         else {
           Object.assign(check, explainComparison(field, f.printed_value, f.official_value));
           if (check.status === 'discrepancy') finding(s, f, f.printed_value, f.official_value, check.reason, 'comparison');
