@@ -27,7 +27,7 @@ def prepare(path, ocr=None):
                               advertiser=next(iter(c['advertiser_candidates']), ''),
                               extraction_confidence=max(0, min(scores))/100 if scores else None,
                               review='candidate', flags=flags))
-    return dict(document_id=hashlib.sha256(path.read_bytes()).hexdigest(), slots=slots,
+    return dict(page_count=inventory['page_count'], document_id=hashlib.sha256(path.read_bytes()).hexdigest(), slots=slots,
                 reviewedAt=datetime.now(timezone.utc).isoformat(timespec='seconds'), facts=[], edits=[])
 
 

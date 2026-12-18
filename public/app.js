@@ -46,6 +46,10 @@ function renderReport(report, filename) {
       set('audit-v4-detail',`登録枠：${Number(a.slot_count)||0}、照合記録：${Number(a.check_count)||0}。原稿全枠の抽出網羅性は未検証です。`);
     }
     const list=$('audit-v4-pending'); list.replaceChildren();
+    if (a?.pages && Array.isArray(a.pages.missing) && Array.isArray(a.pages.review)) {
+      const p = a.pages;
+      list.append(element('p','',`台帳に枠のあるページ：${p.represented}/${p.expected}。枠なし：${p.missing.join('、') || 'なし'}。抽出要確認：${p.review.join('、') || 'なし'}。`));
+    }
     const labels = {comparison_conflict:'原稿値と公式値が判定と矛盾', verified:'一致', discrepancy:'相違', not_applicable:'対象外', missing_check:'未調査（記録なし）', not_started:'未調査', searching:'調査中', blocked:'調査中断',
       insufficient_evidence:'根拠不足', missing_evidence:'根拠不足', unverifiable:'照合不能', not_found:'調査済み・情報未発見',
       insufficient_search_log:'検索記録不足', missing_advertiser:'広告主名未入力'};
@@ -59,6 +63,7 @@ function renderReport(report, filename) {
         if (!check) continue;
         const row = element('div');
         row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}　${labels[check.status] || check.status}`));
+        if (check.reason) row.append(element('p','',check.reason));
         if (check.printed_value || check.official_value) {
           row.append(element('p','',`原稿「${check.printed_value || ''}」／公式「${check.official_value || ''}」`));
         }

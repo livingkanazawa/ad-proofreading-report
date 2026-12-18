@@ -30,9 +30,18 @@ const edit = z.object({
   reason: required, reviewer: z.enum(['ai','human']), ...evidence
 }).strict();
 const input = {
+  page_count: z.number().int().min(1).max(10000).optional(),
   document_id: id, reviewedAt: required, slots: z.array(slot).min(1).max(200),
   facts: z.array(fact).max(1000).default([]), edits: z.array(edit).max(500).default([])
 };
+
+// Relative to the review timestamp so frozen predictions are reproducible.
+function currentSource(source, reviewedAt) {
+  const dateOnly = source.checked_at.length === 10 || reviewedAt.length === 10;
+  const instant = v => Date.parse(dateOnly ? v.slice(0,10) : v);
+  const age = instant(reviewedAt) - instant(source.checked_at);
+  return age >= 0 && age <= 30 * 86400000;
+}
 
 function proofread(raw) {
   if (Buffer.byteLength(JSON.stringify(raw)) > 512 * 1024) throw Error('payload_limit');
@@ -42,7 +51,7 @@ function proofread(raw) {
   const reviewRequired = [];
   for (const s of data.slots) {
     const [x,y,r,b] = s.bbox;
-    if (slots.has(s.slot_id) || x >= r || y >= b) throw Error('invalid_slot');
+    if (s.page > data.page_count || slots.has(s.slot_id) || x >= r || y >= b) throw Error('invalid_slot');
     if (s.review === 'approved' && !s.advertiser.trim()) throw Error('missing_identity');
     slots.set(s.slot_id, s);
     if (s.review === 'candidate' || (s.review === 'approved' &&
@@ -80,10 +89,20 @@ function proofread(raw) {
         Object.assign(check, record);
         if (unavailable) check.status = unavailable;
         else if (!f.sources.length) check.status = 'insufficient_evidence';
+        else if (!f.sources.every(src => currentSource(src, data.reviewedAt))) {
+          check.status = 'insufficient_evidence';
+          check.reason = '校閲日時より後、または30日を超えて古い出典があります。再取得してください';
+          reviewRequired.push(s.slot_id);
+        }
+        else if (!f.official_value?.trim() || !f.sources.some(src => src.claim.includes(f.official_value.trim()))) {
+          check.status = 'insufficient_evidence';
+          check.reason = '出典の記録に公式値が見つかりません';
+          reviewRequired.push(s.slot_id);
+        }
         // A supplied printed value must be traceable to the approved ad transcription.
         // Do not certify a field when the purported ad text is absent or mismatched.
         else if (!f.printed_value?.trim() || !s.original_text?.trim() ||
-                 !s.original_text.normalize('NFKC').includes(f.printed_value.trim().normalize('NFKC'))) {
+                 !s.original_text.includes(f.printed_value.trim())) {
           check.status = 'insufficient_evidence';
           check.reason = '原稿転記に照合対象の印字値が見つかりません。PDF画像と転記内容を再確認してください';
           reviewRequired.push(s.slot_id);
@@ -101,10 +120,11 @@ function proofread(raw) {
     finding(slots.get(e.slot_id), e, e.original, e.suggestion, e.reason, e.reviewer);
   }
   const report = attachCoverageAudit({
+    ...(data.page_count ? {page_count:data.page_count} : {}),
     projectName: data.document_id, reviewedAt: data.reviewedAt, advertiserManifest: manifest,
     verificationChecks, items, finalVerdict: '要確認（原稿全枠の網羅性と指摘内容は人が確認してください）'
   });
-  return { document_id: data.document_id, report, reviewRequired,
+  return { document_id: data.document_id, report, reviewRequired: [...new Set(reviewRequired)],
     rejected: data.slots.filter(s => s.review === 'rejected'), manifest_verified: false };
 }
 

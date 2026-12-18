@@ -1,0 +1,225 @@
+"""Search operator-approved company profiles. No scripts or PDF-derived requests."""
+import argparse
+import copy
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+import http.client
+import ipaddress
+import json
+from pathlib import Path
+import re
+import socket
+import ssl
+from urllib.parse import urlsplit, urljoin
+
+FIELDS = ('company_name', 'representative', 'title', 'address', 'phone')
+LABELS = {'会社名':'company_name', '商号':'company_name', '法人名':'company_name', '企業名':'company_name',
+          '代表者':'representative', '代表者名':'representative', '役職':'title',
+          '所在地':'address', '住所':'address', '本社所在地':'address',
+          '電話':'phone', '電話番号':'phone', 'TEL':'phone'}
+TITLE = re.compile(r'^(代表取締役社長|代表取締役会長|代表取締役|代表理事|理事長|院長|社長)\s*(.*)$')
+LIMIT = 2_000_000
+
+
+def validate(url):
+    if not re.fullmatch(r'https://[a-zA-Z0-9.-]+(?:/[A-Za-z0-9_./%~-]*)?', url):
+        raise ValueError('Use an explicit HTTPS profile URL without parameters')
+    parsed = urlsplit(url)
+    if not parsed.hostname or '.' not in parsed.hostname or parsed.hostname.endswith('.'):
+        raise ValueError('Invalid host')
+    return parsed
+
+
+def download(url):
+    parsed = validate(url)
+    host = parsed.hostname
+    # Connect to the inspected address, keeping TLS SNI and certificate checks on the original host.
+    addresses = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+    ip = ipaddress.ip_address(addresses[0][4][0])
+    if not ip.is_global or ip.is_multicast or ip.is_reserved:
+        raise ValueError('Non-public address')
+    conn = http.client.HTTPSConnection(host, timeout=8)
+    try:
+        with socket.create_connection((str(ip), 443), timeout=8) as sock:
+            conn.sock = ssl.create_default_context().wrap_socket(sock, server_hostname=host)
+            conn.request('GET', parsed.path or '/', headers={'Accept':'text/html'})
+            response = conn.getresponse()
+            if response.status != 200 or response.headers.get_content_type() != 'text/html':
+                raise ValueError('No HTML profile')
+            raw = response.read(LIMIT+1)
+            if len(raw) > LIMIT:
+                raise ValueError('Profile too large')
+            return raw.decode(response.headers.get_content_charset() or 'utf-8')
+    finally:
+        conn.close()
+
+
+class Profile(HTMLParser):
+    """Extract label/value cells in tables or definition lists."""
+    def __init__(self):
+        super().__init__()
+        self.links = []
+        self.anchor = None
+        self.cells = []
+        self.hidden = 0
+        self.buffer = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ('script', 'style', 'template', 'noscript'):
+            self.hidden += 1
+        if self.hidden:
+            return
+        if tag == 'a':
+            self.anchor = [dict(attrs).get('href') or '', '']
+        if tag in ('tr', 'dl', 'table'):
+            self.cells.append('')
+        if tag in ('th', 'td', 'dt', 'dd'):
+            self.buffer = []
+
+    def handle_data(self, text):
+        if not self.hidden and self.anchor is not None:
+            self.anchor[1] += text
+        if not self.hidden and self.buffer is not None:
+            self.buffer.append(text)
+
+    def handle_endtag(self, tag):
+        if tag in ('script', 'style', 'template', 'noscript'):
+            self.hidden = max(0, self.hidden-1)
+        elif tag == 'a' and self.anchor:
+            self.links.append(self.anchor)
+            self.anchor = None
+        elif not self.hidden and tag in ('th','td','dt','dd') and self.buffer is not None:
+            self.cells.append(' '.join(''.join(self.buffer).split()))
+            self.buffer = None
+
+
+def profile_links(url, html):
+    parser = Profile()
+    parser.feed(html)
+    for href, label in parser.links:
+        if not re.fullmatch(r'会社概要|企業概要|法人概要|会社情報|企業情報|団体概要|病院概要', ''.join(label.split())):
+            continue
+        try:
+            target = urljoin(url, href)
+            if validate(target).netloc == validate(url).netloc:
+                yield target
+        except ValueError:
+            continue
+
+
+def profile(html):
+    parser = Profile()
+    parser.feed(html)
+    parser.close()
+    values = {f:set() for f in FIELDS}
+    for label, value in zip(parser.cells, parser.cells[1:]):
+        label = ''.join(label.split()).rstrip('：:')
+        if not value or len(value) > 512:
+            continue
+        field = LABELS.get(label)
+        if (title := TITLE.fullmatch(label)) and not title[2]:
+            values['title'].add(label)
+            field = 'representative'
+        if field == 'representative' and (parts := TITLE.match(value)):
+            values['title'].add(parts[1])
+            value = parts[2]
+        if field and value:
+            values[field].add(value)
+    return values
+
+
+def printed_values(text):
+    values = {f:set() for f in FIELDS}
+    for line in text.splitlines():
+        line = line.strip()
+        for label, field in LABELS.items():
+            match = re.fullmatch(re.escape(label)+r'[：:\s]+(.+)', line)
+            if match:
+                value = match[1]
+                if field == 'representative' and (parts := TITLE.match(value)):
+                    values['title'].add(parts[1])
+                    value = parts[2]
+                if value:
+                    values[field].add(value)
+                break
+        else:
+            if (parts := TITLE.match(line)) and parts[2]:
+                values['title'].add(parts[1])
+                values['representative'].add(parts[2])
+            elif re.fullmatch(r'(?:株式会社|有限会社|合同会社).+|.+(?:株式会社|有限会社|合同会社)', line):
+                values['company_name'].add(line)
+    return {k:next(iter(v)) for k,v in values.items() if len(v)==1}
+
+
+def enrich(review, registry, load=download):
+    result = copy.deepcopy(review)
+    slots = {s['slot_id']:s for s in result['slots']}
+    if len(slots) != len(result['slots']) or not set(registry) <= slots.keys():
+        raise ValueError('Unknown or duplicate slot')
+    facts = result.setdefault('facts', [])
+    if any(f['slot_id'] in registry for f in facts):
+        raise ValueError('Refusing to overwrite existing facts')
+    for sid, spec in registry.items():
+        s = slots[sid]
+        if not set(spec.get('printed', {})) <= set(FIELDS):
+            raise ValueError('Unsupported field')
+        if s['review'] != 'approved' or not s['advertiser'].strip() or spec['advertiser'] != s['advertiser']:
+            raise ValueError('Unapproved or mismatched advertiser')
+        if not 1 <= len(spec['urls']) <= 5:
+            raise ValueError('Expected 1-5 approved pages per slot')
+        for url in spec['urls']:
+            validate(url)
+    cache = {}
+    for sid, spec in registry.items():
+        s = slots[sid]
+        printed = printed_values(s['original_text'])
+        printed.update(spec.get('printed', {}))
+        evidence = {f:{} for f in FIELDS}
+        logs = []
+        queue = list(dict.fromkeys(spec['urls']))
+        for url in queue:
+            if url not in cache:
+                try:
+                    html = load(url)
+                    parsed = profile(html)
+                    links = list(profile_links(url, html))
+                except (OSError, ValueError, LookupError, http.client.HTTPException):
+                    parsed, links = None, []
+                cache[url] = parsed, links, datetime.now(timezone.utc).isoformat(timespec='seconds')
+            parsed, links, timestamp = cache[url]
+            if spec.get('discover') is True and url in spec['urls']:
+                for link in links:
+                    if link not in queue and len(queue) < 5:
+                        queue.append(link)
+            accepted = parsed and parsed['company_name'] == {s['advertiser']}
+            outcome = '取得失敗' if parsed is None else ('法人名一致' if accepted else '法人名不一致または不明')
+            logs.append(dict(query=url, checked_at=timestamp, outcome=outcome))
+            if not accepted:
+                continue
+            for field, values in parsed.items():
+                for value in sorted(values):
+                    evidence[field].setdefault(value, []).append(dict(url=url, checked_at=timestamp,
+                        claim=f"{s['advertiser']} / {field} = {value}"))
+        for field, matches in evidence.items():
+            fact = dict(slot_id=sid, field=field, search_log=logs)
+            if printed.get(field):
+                fact['printed_value'] = printed[field]
+            if len(matches) != 1:
+                fact.update(unavailable='unverifiable', reason='公式値が競合' if matches else '法人名または対象項目を確認できません')
+                fact['sources'] = [src for group in matches.values() for src in group][:8]
+            else:
+                value, sources = next(iter(matches.items()))
+                fact.update(official_value=value, sources=sources)
+            facts.append(fact)
+    result['reviewedAt'] = datetime.now(timezone.utc).isoformat(timespec='seconds')
+    return result
+
+
+if __name__ == '__main__':
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('review', type=Path)
+    parser.add_argument('registry', type=Path)
+    parser.add_argument('--fetch-approved', action='store_true', required=True)
+    args = parser.parse_args()
+    inputs = [json.loads(p.read_text(encoding='utf8')) for p in (args.review, args.registry)]
+    print(json.dumps(enrich(*inputs), ensure_ascii=False, indent=2))

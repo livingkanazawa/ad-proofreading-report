@@ -10,6 +10,7 @@ verified advertiser list. It never contacts external services.
 """
 import argparse
 import csv
+import cv2
 import io
 import subprocess
 import json
@@ -135,6 +136,13 @@ def regions(page, number, ocr):
     for image in page.get_image_info():
         add(image["bbox"], "image")
     boxes, warnings = proposals(page, boxes)
+    # Recover small/light native lines missed by the raster threshold.
+    for word in page.get_text("words"):
+        word_box = fitz.Rect(word[:4]) & bounds
+        if word_box.is_empty or any((word_box & fitz.Rect(key)).get_area() >= .8*word_box.get_area()
+                                   for key in boxes):
+            continue
+        add(word_box + (-4,-4,4,4), "uncovered_text")
     if not boxes:
         add(bounds, "page")
 
@@ -151,7 +159,19 @@ def regions(page, number, ocr):
                        "vertical": bool(line["wmode"] or abs(line["dir"][1]) > 0.7)}
                       for line in lines],
         })
-        enrich(candidates[-1], page, rect, ocr)
+        candidate = candidates[-1]
+        enrich(candidate, page, rect, ocr)
+        if "uncovered_text" in candidate["kinds"]:
+            candidate["flags"].append("uncovered_text")
+        if "page" in candidate["kinds"]:
+            candidate["flags"].append("no_frame_detected")
+        if any(span["size"] < 8 for line in lines for span in line["spans"]):
+            candidate["flags"].append("small_print")
+        if ocr and ("small_print" in candidate["flags"] or "low_confidence" in candidate["flags"]
+                    or "unreadable" in candidate["flags"]):
+            candidate["detail_ocr"] = read_crop(page, rect, ocr, resolution=600)
+        if any(candidate[k]["status"] == "failed" for k in ("ocr", "vertical_ocr")):
+            candidate["flags"].append("ocr_failed")
     seen = {}
     for c in candidates:
         for name in c["advertiser_candidates"]:
@@ -174,7 +194,7 @@ def draft(inventory):
     slots = [{"slot_id": c["slot_id"], "page": p["page"], "bbox": c["bbox"],
               "advertiser": "", "advertiser_candidates": c["advertiser_candidates"],
               "review_flags": c["flags"]} for p in inventory["pages"] for c in p["slot_candidates"]]
-    return {"items": [], "advertiserManifest": slots,
+    return {"items": [], "page_count": inventory["page_count"], "advertiserManifest": slots,
             "verificationChecks": [
                 {"slot_id": s["slot_id"], "field": field, "status": "not_started"}
                 for s in slots for field in ("company_name", "representative", "title", "address", "phone")
@@ -185,30 +205,41 @@ def extract_inventory(pdf_path, ocr=None):
     import fitz
     doc = fitz.open(str(pdf_path))
     pages = []
-    for page_index, page in enumerate(doc):
-        blocks = []
-        for block_index, block in enumerate(page.get_text("blocks", sort=True)):
-            x0, y0, x1, y1, text, *rest = block
-            if len(rest) >= 2 and rest[1] != 0:
-                continue
-            text = " ".join(str(text).split())
-            if not text:
-                continue
-            blocks.append({
-                "block_id": f"P{page_index + 1:03d}-B{block_index + 1:04d}",
-                "bbox": [round(float(n), 2) for n in (x0, y0, x1, y1)],
-                "text": text,
-            })
-        pages.append({
-            "page": page_index + 1,
-            "width": round(float(page.rect.width), 2),
-            "height": round(float(page.rect.height), 2),
-            "text_blocks": blocks,
-            "requires_visual_review": not bool(blocks),
-            **regions(page, page_index + 1, ocr),
-        })
-    if hasattr(doc, "close"):
-        doc.close()
+    try:
+        for page_index, page in enumerate(doc):
+            try:
+                blocks = []
+                for block_index, block in enumerate(page.get_text("blocks", sort=True)):
+                    x0, y0, x1, y1, text, *rest = block
+                    if len(rest) >= 2 and rest[1] != 0:
+                        continue
+                    text = " ".join(str(text).split())
+                    if not text:
+                        continue
+                    blocks.append({
+                        "block_id": f"P{page_index + 1:03d}-B{block_index + 1:04d}",
+                        "bbox": [round(float(n), 2) for n in (x0, y0, x1, y1)],
+                        "text": text,
+                    })
+                pages.append({
+                    "page": page_index + 1,
+                    "width": round(float(page.rect.width), 2),
+                    "height": round(float(page.rect.height), 2),
+                    "text_blocks": blocks,
+                    "requires_visual_review": not bool(blocks),
+                    **regions(page, page_index + 1, ocr),
+                })
+            except (RuntimeError, ValueError, OSError, cv2.error) as exc:
+                bounds = page.rect * page.derotation_matrix
+                pages.append(dict(page=page_index+1, width=bounds.width, height=bounds.height,
+                                  text_blocks=[], requires_visual_review=True, candidate_count=0,
+                                  warnings=[dict(code="page_analysis_failed", error=type(exc).__name__)],
+                                  slot_candidates=[dict(slot_id=f"P{page_index+1:03d}-REVIEW",
+                                      bbox=list(bounds), kinds=["page"], lines=[], advertiser_candidates=[],
+                                      selected_ocr_text="", flags=["page_analysis_failed","unreadable"])]))
+    finally:
+        if hasattr(doc, "close"):
+            doc.close()
     return {
         "source_file": Path(pdf_path).name,
         "ocr_language": ocr,
@@ -219,12 +250,26 @@ def extract_inventory(pdf_path, ocr=None):
     }
 
 
+def export_crops(path, inventory, directory):
+    import fitz
+    directory.mkdir(mode=0o700, parents=True, exist_ok=False)
+    with fitz.open(path) as doc:
+        for record in inventory["pages"]:
+            page = doc[record["page"]-1]
+            for candidate in record["slot_candidates"]:
+                clip = fitz.Rect(candidate["bbox"]) * page.rotation_matrix
+                dpi = max(1, min(600, int(5000*72/max(clip.width,clip.height))))
+                target = directory / (candidate["slot_id"] + ".png")
+                page.get_pixmap(clip=clip, dpi=dpi, annots=False).save(str(target))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("pdf", type=Path)
     parser.add_argument("-o", "--output", type=Path)
     parser.add_argument("--ocr", metavar="LANG", help="Local Tesseract, e.g. jpn+jpn_vert+eng")
     parser.add_argument("--draft", type=Path)
+    parser.add_argument("--crops", type=Path, help="Private directory for local zoom review")
     args = parser.parse_args()
     if not args.pdf.is_file():
         parser.error(f"PDF not found: {args.pdf}")
@@ -233,6 +278,8 @@ def main():
     except ImportError:
         parser.error("PyMuPDF is required: python3 -m pip install -r tools/requirements.txt")
     output = json.dumps(result, ensure_ascii=False, indent=2) + "\n"
+    if args.crops:
+        export_crops(args.pdf, result, args.crops)
     if args.draft:
         args.draft.write_text(json.dumps(draft(result), ensure_ascii=False, indent=2), encoding="utf-8")
     if args.output:

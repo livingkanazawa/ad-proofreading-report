@@ -114,6 +114,22 @@ function attachCoverageAudit(report) {
   const audit = manifest === undefined && checks === undefined
     ? { status: 'not_provided', complete: false, manifest_independently_verified: false }
     : auditCoverage(manifest, checks);
+  if (Number.isInteger(report.page_count) && report.page_count > 0 && report.page_count <= 10000) {
+    const present = new Set(), flagged = new Set();
+    for (const slot of Array.isArray(manifest) ? manifest : []) {
+      if (!Number.isInteger(slot?.page) || slot.page < 1 || slot.page > report.page_count || slot.review === 'rejected') continue;
+      present.add(slot.page);
+      if (slot.review !== 'approved' || !Number.isFinite(slot.extraction_confidence) ||
+          slot.extraction_confidence < .6 || slot.flags?.length) flagged.add(slot.page);
+    }
+    const missing = [];
+    for (let i = 1; i <= report.page_count; i++) if (!present.has(i)) missing.push(i);
+    audit.pages = {expected:report.page_count, represented:present.size, missing, review:[...flagged]};
+    if (missing.length || flagged.size) {
+      audit.complete = false;
+      audit.status = 'incomplete';
+    }
+  }
   // The supplied manifest is never independently compared with every PDF page.
   // Even a complete field checklist cannot certify the whole advertisement.
   if (!audit.complete || !audit.manifest_independently_verified) {

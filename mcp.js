@@ -60,7 +60,7 @@ module.exports = function mountMcp(app, { saveReport, readReport, config = proce
     server.registerTool('create_proofreading_report', {
       title: '広告校閲レポートを登録',
       description: '広告原稿の校閲結果を保存し、閲覧用レポートURLを発行します。',
-      inputSchema: { projectName: string, originalFilename: string, reviewedAt: string, summary: string, items: z.array(item), passedItems: z.array(z.string()).optional(), finalVerdict: string, advertiserManifest: z.array(slot).optional(), verificationChecks: z.array(verification).optional() },
+      inputSchema: { projectName: string, originalFilename: string, reviewedAt: string, summary: string, items: z.array(item), passedItems: z.array(z.string()).optional(), finalVerdict: string, originalFinalVerdict: string, page_count: z.number().int().min(1).max(10000).optional(), advertiserManifest: z.array(slot).optional(), verificationChecks: z.array(verification).optional() },
       _meta: { securitySchemes: [{ type: 'oauth2', scopes: [] }] },
       annotations: { title: '広告校閲レポートを登録', readOnlyHint: false, destructiveHint: false, idempotentHint: false, openWorldHint: true }
     }, async data => {

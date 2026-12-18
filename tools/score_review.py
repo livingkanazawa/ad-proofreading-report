@@ -32,12 +32,17 @@ def score(prediction, truth):
     pairs = match(ads, slots)
     found = chars = distance = 0
     expected, hits = Counter(), Counter()
+    misses, name_misses = [], []
     output = Counter((item['slot_id'], item['category'], item['original'], item['suggestion'])
                      for item in report['items'])
     has_ocr = any(s.get('ocr_text') is not None for s in slots)
     for i, ad in enumerate(ads):
         slot = pairs.get(i, {})
-        found += int(compact(slot.get('advertiser', '')) == compact(ad['advertiser']))
+        if compact(slot.get('advertiser', '')) == compact(ad['advertiser']):
+            found += 1
+        else:
+            name_misses.append(dict(page=ad['page'], bbox=ad['bbox'], slot=slot.get('slot_id'),
+                                    cause='wrong_or_unknown_name' if slot else 'missing_slot'))
         if has_ocr and ad.get('text'):
             original = compact(ad['text'])
             chars += len(original)
@@ -49,10 +54,15 @@ def score(prediction, truth):
             if output[key]:
                 hits[field] += 1
                 output[key] -= 1
+            else:
+                misses.append(dict(page=ad['page'], bbox=ad['bbox'], slot=slot.get('slot_id'), **error))
     checks = report['verificationChecks']
     applicable = [c for c in checks if c['status'] != 'not_applicable' or not c.get('reason','').strip()]
     uncertain = sum(c['status'] not in ('verified','discrepancy') for c in applicable)
     return dict(dataset=truth['dataset'], ads=len(ads), matched=len(pairs),
+                frame_recall=rate(len(pairs),len(ads)), name_misses=name_misses,
+                missed_errors=misses, error_recall=rate(sum(hits.values()),sum(expected.values())),
+                false_alarm_details=[dict(slot=s,field=f,original=o,suggestion=v) for s,f,o,v in output.elements()],
                 advertiser_recall=rate(found,len(ads)), extra_slots=len(slots)-len(pairs),
                 false_positive_advertisers=sum(bool(compact(s['advertiser'])) for s in slots)-found,
                 factual_recall={f:rate(hits[f],expected[f]) for f in FIELDS},

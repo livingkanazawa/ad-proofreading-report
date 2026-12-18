@@ -43,7 +43,7 @@
 
 ## 未実装
 1. PDF広告枠の網羅的な自動認識・独立した枠数照合
-2. 公式サイトへの実検索・根拠の内容検証
+2. 未知の公式ドメインの自動特定、出典の真正性・最新性の保証
 3. 既知の赤丸誤りを隠した状態での精度測定
 
 ## 本番運用
@@ -89,3 +89,62 @@ done
 ## ChatGPT連携と独立採点
 
 [入力仕様、ローカル実行、ステージング検証手順](CHATGPT.md)
+
+## 過去の広告を再利用する場合
+
+検証専用。顧客原稿と派生ファイルはリポジトリ・CI・外部サービスに送らない。以下は許可された合成原稿を想定する。Pythonの依存関係は tools/requirements.txt、OCRはローカルのTesseractを使用する。
+
+### 1. 原稿を確認する
+
+```sh
+umask 077
+python3 tools/pdf_inventory.py /private/paper.pdf --ocr jpn+jpn_vert --crops /private/zoom -o /private/inventory.json
+python3 tools/prepare_review.py /private/paper.pdf --ocr jpn+jpn_vert > /private/review.json
+```
+
+zoomは新規ディレクトリを指定する。各枠のPNGは最大600dpi、長辺約5000px。8pt未満の文字、低信頼度または読取不能の枠には、OCR指定時に detail_ocr の追加読みを残す。主読みを上書きしない。小さな文字層が画像処理から漏れた場合は uncovered_text に残す。過剰候補も生じるため、PDFと全ページを照合する。
+
+page_count は元PDFのページ数。校閲結果の audit_v4.pages で missing（台帳に残った枠なし）、review（未承認・警告・低信頼度の枠あり）を確認する。例外で解析できなかったページは page_analysis_failed、候補なしは no_frame_detected で再確認する。これらの仮枠を広告数に含めない。全ページに候補があっても、全枠の確認を証明できない間は掲載保留になる。転記MCPでも既知の総ページ数を page_count に渡せる。1回の校閲上限は200枠・512 KiB。分割時は全原稿の確認完了としない。
+
+### 2. 広告主単位で一次情報を確認する
+
+人がPDFの転記、広告主の同一性、公式URLを確認する。review.json の対象枠を approved にし、advertiser は正しい法人名、original_text は古い表記も含む印刷どおりの値にする。別途、枠IDをキーにした sites.json を用意する。以下は架空の例。
+
+```json
+{
+  "P001-S0001": {
+    "advertiser": "株式会社見本",
+    "urls": ["https://example.invalid/company/"],
+    "discover": false,
+    "printed": {"company_name":"株式会社旧見本","representative":"旧田"}
+  }
+}
+```
+
+printed は任意。省略時は転記の独立した法人名行・役職氏名・住所や電話のラベル付き行から抽出する。印刷値が転記に一致しなければ根拠不足。例のドメインは実在しない。PDFから自動でURLを採用しない。
+
+```sh
+python3 tools/official.py /private/review.json /private/sites.json --fetch-approved > /private/checked.json
+node tools/freeze.cjs /private/checked.json /private/prediction.json
+```
+
+- 外部通信は上記の公式情報取得コマンドだけ。承認されたURLへのHTTPS GETで、広告原稿・検索語・鍵を送らない。相手サイトにはアクセス元や取得パスが伝わる。discover が true の場合だけ、同一ホストの「会社概要」等のリンクを1階層探索。指定URLを含め枠ごとに最大5件。リダイレクト、クエリ付きURL、非公開IPは使わない。Webページをデータとして解析し、スクリプトは実行しない。
+- 静的HTMLの表・定義リストを対象とする。登録した法人名とページ上の法人名が一致する場合のみ5項目の根拠を採用。改称の検出には現在の法人名を登録する。公式値が複数、取得失敗のみ、法人名不一致のみなら照合不能。既存のfactsは自動上書きしない。取得し直す際は今回の原稿から新しい台帳を作る。
+- 確認日時は取得時刻。掲載内容の更新日ではない。校閲日時より後または30日超前の出典、公式値の記載がないclaimは校閲処理で根拠不足にする。同名企業、古いページ、見出しの曖昧さ、非表示のHTML等は人が確認する。
+- サイト内探索に有料APIは不要。未知の公式サイトを広域検索するには別途検索サービスまたは手動調査が必要。動的サイト、画像だけの会社情報、公式PDF、社名の自動追跡は対象外。
+- [MCP手順](CHATGPT.md)に従い、送信許可のある checked.json を proofread_advertisement_v4 に渡す。確認後にのみ report を create_proofreading_report に渡す。MCP自体はネット検索しない。
+
+### 3. 正解を記したPDFで独立採点する
+
+校閲結果の固定とSHA-256の別途記録を済ませてから正解を開く。元PDFと同じページ構成・向き・寸法の正解PDFに、正しい広告枠ごとに四角形注釈を1個付ける。誤りのない枠も必要。注釈のコメントには次の形式でJSONを入れる。advertiser は広告主名の読み取りを採点するため原稿上の表記とする。全文 text は任意。
+
+```json
+{"advertiser":"株式会社旧見本","errors":[{"field":"company_name","original":"株式会社旧見本","suggestion":"株式会社見本"}]}
+```
+
+```sh
+python3 tools/answer_pdf.py /private/paper.pdf /private/marked.pdf --reviewer checker01 --dataset synthetic > /private/key.json
+python3 tools/score_review.py /private/prediction.json "$REGISTERED_SHA256" /private/key.json
+```
+
+人手で同じ原稿の正解か確認する。赤丸が画像に焼き込まれた原稿、空白ページを含む原稿、自由記述の訂正指示は [正解JSON](ground-truth.schema.json) に人が転記する。実原稿の評価は利用許可後に real を指定。正解のない項目は未測定。missed_errors、false_alarm_details、name_misses で個別の漏れと過剰指摘を確認する。人が修正した台帳の成績と自動抽出精度は別に集計する。
