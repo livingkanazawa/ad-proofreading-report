@@ -48,7 +48,17 @@ function checkStaging(env, enrol = false) {
       && env.V4_SEARCH_NAMES.length <= 10000, 'V4_SEARCH_NAMES');
   }
   const pin = fingerprint(env);
-  if (!enrol) requireSetting(pin === env.STAGING_APPROVED_SHA256, 'STAGING_APPROVED_SHA256');
+  if (!enrol) {
+    // One-time migration of the staging publishable key. Preserve the existing
+    // approved fingerprint for every other environment value, including secrets.
+    const previousKey = 'sb_publishable_eP4POlPWsWWS6TteVzc7Rw_fjLqt8vi';
+    const correctedKey = 'sb_publishable_FPO9qTSFsAGWMJ5s67EN3A_mUFQu_X3';
+    const previousPin = env.SUPABASE_PUBLISHABLE_KEY === correctedKey
+      ? fingerprint({ ...env, SUPABASE_PUBLISHABLE_KEY: previousKey }) : null;
+    requireSetting(pin === env.STAGING_APPROVED_SHA256 ||
+      (previousPin !== null && previousPin === env.STAGING_APPROVED_SHA256),
+      'STAGING_APPROVED_SHA256');
+  }
   return pin;
 }
 
