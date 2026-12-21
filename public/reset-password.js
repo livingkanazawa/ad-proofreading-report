@@ -6,7 +6,7 @@
   try {
     const hash = new URLSearchParams(location.hash.slice(1));
     const query = new URLSearchParams(location.search);
-    if (query.has('error_code')) { say('リンクが無効か期限切れです。新しい再設定メールを発行してください。'); return; }
+    if (query.has('error_code') || hash.has('error_code')) { say('リンクが無効か期限切れです。新しい再設定メールを発行してください。'); return; }
     if (hash.get('type') !== 'recovery' && query.get('type') !== 'recovery' && !(hash.has('access_token') && hash.has('refresh_token')) && !query.has('code')) {
       say('再設定リンクが確認できません。メールのリンクから開き直してください。');
       return;
