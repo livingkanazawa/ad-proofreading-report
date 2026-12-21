@@ -21,10 +21,10 @@
         button.disabled = true;
         showError('再設定メールを送信しています…');
         try {
-          const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: location.origin + '/reset-password.html' });
+          const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: location.origin + '/' });
           if (error) throw error;
           showError('再設定メールを送信しました。届いたメールのリンクを開いてください。');
-        } catch (error) { showError('送信できませんでした。送信回数制限の可能性があります。しばらく待ってからお試しください。'); }
+        } catch (error) { showError(error?.status === 429 ? 'メール送信の回数制限に達しています。しばらく待ってからお試しください。' : 'メールを送信できませんでした。認証設定を確認してください。'); }
         finally { button.disabled = false; }
       });
       byId('login-form').addEventListener('submit', async event => {
