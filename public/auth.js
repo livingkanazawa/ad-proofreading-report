@@ -14,6 +14,19 @@
     const client = window.supabase.createClient(config.url, config.publishableKey);
     if (location.pathname === '/login') {
       byId('login-view').hidden = false;
+      byId('forgot-password').addEventListener('click', async () => {
+        const email = byId('email').value.trim();
+        if (!email || !byId('email').checkValidity()) { showError('先にメールアドレスを入力してください。'); return; }
+        const button = byId('forgot-password');
+        button.disabled = true;
+        showError('再設定メールを送信しています…');
+        try {
+          const { error } = await client.auth.resetPasswordForEmail(email, { redirectTo: location.origin + '/reset-password.html' });
+          if (error) throw error;
+          showError('再設定メールを送信しました。届いたメールのリンクを開いてください。');
+        } catch (error) { showError('送信できませんでした。送信回数制限の可能性があります。しばらく待ってからお試しください。'); }
+        finally { button.disabled = false; }
+      });
       byId('login-form').addEventListener('submit', async event => {
         event.preventDefault(); showError('ログインしています…');
         const { error } = await client.auth.signInWithPassword({ email: byId('email').value, password: byId('password').value });
