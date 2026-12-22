@@ -5,7 +5,10 @@
   const params = new URLSearchParams(location.search);
   const authId = params.get('authorization_id');
   const consentPath = id => `/oauth/consent?${new URLSearchParams({ authorization_id: id })}`;
-  // Only an authorization identifier is carried across login, never an arbitrary redirect URL.
+  // Return only to a local report UUID or the OAuth consent path. No arbitrary URL.
+  const reportId = params.get('report');
+  const validReportId = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+  if (reportId && !validReportId.test(reportId)) return showError('レポートの指定が正しくありません。');
   if (authId && (authId.length > 512 || /[\u0000-\u001f]/.test(authId))) return showError('認証リクエストが正しくありません。');
   try {
     const response = await fetch('/auth-config', { cache: 'no-store' });
@@ -32,7 +35,7 @@
         const { error } = await client.auth.signInWithPassword({ email: byId('email').value, password: byId('password').value });
         byId('password').value = '';
         if (error) return showError('ログインできませんでした。メールアドレスとパスワードを確認してください。');
-        location.assign(authId ? consentPath(authId) : '/');
+        location.assign(authId ? consentPath(authId) : reportId ? '/reports/' + reportId : '/');
       });
       return;
     }

@@ -13,7 +13,7 @@
 1. Verify `GET /.well-known/oauth-protected-resource/mcp` returns staging-only OAuth metadata; ensure no production URL appears.
 2. Verify anonymous `tools/list` is discovery only; `proofread_advertisement_v4` and `create_proofreading_report` must reject unauthenticated execution.
 3. Review OAuth issuer, resource audience, allowed user, JWT algorithm and redirect URIs. Test rejected tokens (wrong issuer, audience, subject, client, expired). Ensure authentication does not depend on production Supabase.
-4. Confirm storage is staging-only. The existing `/api/reports/:id` and `/reports/:id` are publicly accessible to anyone possessing an ID; do not use confidential data.
+4. Confirm storage is staging-only. The report shell contains no report data. The report API requires an Auth-verified user matching the approved staging user. Verify anonymous and unauthorized access is rejected; use synthetic data until live access checks pass.
 5. Review payload size, rate limits, service logs and retention, especially for customer text and source URLs.
 6. Confirm read-only proofreading does not write; saving must be a separate explicit action. Readback mismatch must not trigger an automatic duplicate save.
 
@@ -55,7 +55,7 @@
 3. 管理者が確認済みの値だけを使い、隔離した端末で一度だけ `node v4/staging.js --fingerprint` を実行する。7項目全体のSHA-256を STAGING_APPROVED_SHA256 としてホストの保護された設定に別途登録する。鍵と承認値をGit・チャット・CIログに入れない。起動時の自動生成は禁止。変更時には発行元から再確認する。初回登録自体を誤った場合や全設定と承認値を同時に差し替えた場合は検出できない。ハッシュは発行元を証明しない。
 4. `npm run check:staging` でオフライン検証する。実際の起動でもサーバーはlisten前に再検証する。設定なしのローカル起動はループバックのみで認証・保存不可。設定が一部でも存在する場合は検証を省略できない。保存先のHTTPリダイレクトは禁止。
 5. `node tools/staging-hook.cjs` は検証用SQLを標準出力に生成するだけで、接続も実行もしない。管理者が対象プロジェクトとSQLをレビュー後、承認された新規DBにのみ schema.sql と生成SQLを適用し、Custom Access Token Hook に v4_staging_access_token_hook を指定する。OAuthの同意画面は検証ホストの /oauth/consent。既存関数があれば停止する。JWTはES256またはRS256、発行元は検証用SUPABASE_URL/auth/v1、audは検証用MCP_BASE_URL/mcp。設定変更後は再認証する。
-6. 公開前に保存先、TLS、アクセス制御、入口のレート制限、本文・認証ヘッダーを記録しないログ設定、保存期限と削除責任者を確認する。アプリ独自のレート制限・期限削除は未実装。保存済みURLはIDを知る人が閲覧可能。実顧客データは使用しない。MCP全体のJSON上限は10 MiB、校閲512 KiB、転記256 KiB。
+6. 公開前に保存先、TLS、アクセス制御、入口のレート制限、本文・認証ヘッダーを記録しないログ設定、保存期限と削除責任者を確認する。アプリ独自のレート制限・期限削除は未実装。保存済みURLの内容取得は指定検証ユーザーに限定（実機で要検証）。実顧客データは使用しない。MCP全体のJSON上限は10 MiB、校閲512 KiB、転記256 KiB。
 7. [接続試験](CHATGPT.md#接続試験手順)を実施する。想定外の書き込み、本番URL混入、認証失敗時の処理継続があれば公開を中止する。
 
 ## 任意の候補検索

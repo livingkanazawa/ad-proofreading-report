@@ -23,6 +23,14 @@ async function run() {
   } }; return originalLoad.call(this, name, ...args); };
   Object.assign(process.env,fixture,{ STAGING_APPROVED_SHA256:fingerprint(fixture), RENDER_EXTERNAL_URL:base });
   global.fetch = async (url, options) => {
+    if (String(url) === fixture.SUPABASE_URL+'/auth/v1/user') {
+      assert.equal(options.redirect,'error');
+      assert.equal(options.headers.apikey,fixture.SUPABASE_PUBLISHABLE_KEY);
+      const token = options.headers.Authorization;
+      if (token === 'Bearer viewer.test.token') return Response.json({id:user});
+      if (token === 'Bearer other.test.token') return Response.json({id:'another-user'});
+      return new Response('',{status:401});
+    }
     if (String(url).startsWith(fixture.SUPABASE_URL+'/rest/v1/reports')) {
       storageCalls++;
       assert.equal(options.redirect,'error');
@@ -132,7 +140,18 @@ async function run() {
     assert.equal(storageCalls,2);
     r=await call(good,{jsonrpc:'2.0',id:2,method:'tools/call',params:{name:'create_proofreading_report',arguments:{items:[],projectName:'test'}}}); assert.equal(r.status,200); body=await r.json(); assert.equal(body.result.structuredContent.reportUrl,base+'/reports/'+body.result.structuredContent.id);
     assert.equal(body.result.structuredContent.readback,'verified');
-    r=await fetch(endpoint+'/api/reports/'+body.result.structuredContent.id); assert.equal((await r.json()).projectName,'test');
+    const reportPath=endpoint+'/api/reports/'+body.result.structuredContent.id;
+    const callsBefore=storageCalls;
+    r=await fetch(reportPath); assert.equal(r.status,401);
+    r=await fetch(reportPath,{headers:{authorization:'Bearer '+fixture.REPORT_API_KEY}}); assert.equal(r.status,401);
+    r=await fetch(reportPath,{headers:{authorization:'Bearer other.test.token'}}); assert.equal(r.status,403);
+    r=await fetch(reportPath,{headers:{authorization:'Bearer expired.test.token'}}); assert.equal(r.status,401);
+    assert.equal(storageCalls,callsBefore);
+    r=await fetch(reportPath,{headers:{authorization:'Bearer viewer.test.token'}}); assert.equal(r.status,200);
+    assert.equal(r.headers.get('cache-control'),'no-store');
+    assert.equal((await r.json()).projectName,'test');
+    r=await fetch(endpoint+'/reports/'+body.result.structuredContent.id);
+    assert.match(await r.text(),/vendor\/supabase\.js/);
     r=await fetch(endpoint+'/api/reports',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+fixture.REPORT_API_KEY},body:JSON.stringify({items:[]})}); assert.equal(r.status,201);
     console.log('OK: real MCP SDK tools/list and tools/call, JWT signature/audience/expiry/user, REST save/get, auth routes');
   } finally { server.close(); }
@@ -140,5 +159,18 @@ async function run() {
   const ctx={document:{getElementById:element},location:{pathname:'/oauth/consent',search:'?authorization_id=sample-123',replace:x=>{redirected=x}},URLSearchParams,fetch:async()=>({ok:true,json:async()=>({url:fixture.SUPABASE_URL,publishableKey:fixture.SUPABASE_PUBLISHABLE_KEY})}),window:{supabase:{createClient:()=>({auth:{getSession:async()=>({data:{session:null}})}})}}};
   vm.runInNewContext(script,ctx); await new Promise(resolve=>setTimeout(resolve,20)); assert.equal(redirected,'/login?authorization_id=sample-123');
   console.log('OK: consent ID preserved on unauthenticated redirect');
+  // The only permitted report return target is a local UUID.
+  const reportId='11111111-2222-4333-8444-555555555555';
+  for (const [query, expected] of [['?report='+reportId,'/reports/'+reportId],['?report=https://evil.invalid','']]) {
+    const fields={}; let assigned='';
+    const e=id=>fields[id] ||= {hidden:true,textContent:'',value:'',addEventListener(_,cb){this.submit=cb;}};
+    const loginCtx={...ctx,document:{getElementById:e},
+      location:{pathname:'/login',search:query,assign:x=>{assigned=x}},
+      window:{supabase:{createClient:()=>({auth:{signInWithPassword:async()=>({error:null})}})}}};
+    vm.runInNewContext(script,loginCtx); await new Promise(resolve=>setImmediate(resolve));
+    if(fields['login-form']?.submit) await fields['login-form'].submit({preventDefault(){}});
+    assert.equal(assigned,expected);
+  }
+  console.log('OK: report login return target restricted to a local UUID');
 }
 run().catch(e=>{console.error(e); process.exitCode=1;});

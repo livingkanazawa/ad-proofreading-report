@@ -51,7 +51,7 @@ python3 tools/score_review.py /private/prediction.json "$REGISTERED_SHA256" /pri
 > 添付の合成JSONをそのまま proofread_advertisement_v4 に渡し、指摘とその出典、未解決項目、reviewRequired を表示してください。保存・検索はしないでください。
 
 4. 実際のツール実行履歴と structuredContent で、B・Cが要確認、Aの代表者「高橋→髙橋」の根拠が example.invalid/about、電話は unverifiable、指摘計3件、照合15件、complete=false を確認する。再実行してもDB件数の増加は0。example.invalidは架空の出典で検索しない。
-5. 別途明示承認がある場合だけ「直前の report を create_proofreading_report で1回だけ保存し、id、reportUrl、readback を示してください。再試行禁止」と依頼する。verified、件数増加1、検証ホストの /api/reports/ID と /reports/ID の表示・出典を確認する。応答不明や内容不一致なら再送せずDBを照会する。
+5. 別途明示承認がある場合だけ「直前の report を create_proofreading_report で1回だけ保存し、id、reportUrl、readback を示してください。再試行禁止」と依頼する。verified、件数増加1、検証ホストの /api/reports/ID で未認証の取得拒否を確認し、指定ユーザーで /reports/ID にログインして表示・出典を確認する。応答不明や内容不一致なら再送せずDBを照会する。
 6. アプリを切断し、OAuth許可と更新トークンを失効する。発行済みJWTは期限まで有効な場合があるため、期限後の拒否も確認する。試験日時、SHA、検証ホスト、匿名拒否、OAuth、校閲前後・保存後の件数、再取得、切断、制約を匿名化して記録する。トークンや閲覧用IDは残さない。
 
 ## ChatGPTでのPDF転記試験

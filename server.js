@@ -5,6 +5,7 @@ const crypto = require('crypto');
 const config = require('./v4/staging').startup(process.env);
 const app = express();
 const { attachCoverageAudit } = require('./v4/coverage-audit');
+const { createReportReadGuard } = require('./v4/report-access');
 app.disable('x-powered-by');
 app.use('/api', (req, res, next) => { res.set('Cache-Control', 'no-store'); next(); });
 const uuidPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
@@ -74,7 +75,7 @@ app.post('/api/reports', (req, res, next) => {
     return res.status(503).json({ error: 'Report storage is unavailable. Check server configuration and try again.' });
   }
 });
-app.get('/api/reports/:id', async (req, res) => {
+app.get('/api/reports/:id', createReportReadGuard(config), async (req, res) => {
   if (!uuidPattern.test(req.params.id)) return res.status(404).json({ error: 'Report not found.' });
   try {
     const report = await readReport(req.params.id);

@@ -107,17 +107,45 @@ const dropzone=$('dropzone'); ['dragenter','dragover'].forEach(type=>dropzone.ad
 }
 $('print').addEventListener('click',()=>window.print());
 async function loadSavedReport() {
-  const match = /^\/reports\/([0-9a-f-]+)\/?$/i.exec(location.pathname);
+  const match = /^\/reports\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/?$/i.exec(location.pathname);
   if (!match) return;
-  const messageId = $('saved-message') ? 'saved-message' : 'message';
-  set(messageId, '保存済みレポートを読み込んでいます…');
+  const messageId = 'saved-message';
+  const loginPath = '/login?' + new URLSearchParams({ report: match[1] });
+  const login = () => { $('report').hidden = true; location.replace(loginPath); };
+  const showError = message => { $(messageId).hidden = false; $(messageId).classList.add('error'); set(messageId, message); };
   try {
-    const response = await fetch(`/api/reports/${encodeURIComponent(match[1])}`, { cache: 'no-store' });
-    if (!response.ok) throw new Error(response.status === 404 ? 'レポートが見つかりません。' : 'レポートを読み込めませんでした。時間をおいて再度お試しください。');
-    const raw = await response.json();
-    renderReport(normalizeReport(raw), 'APIから登録');
-    if ($('saved-message')) $('saved-message').hidden = true;
-    else set(messageId, '保存済みレポートを表示しています。対応状況の変更は保存されません。');
-  } catch (error) { $(messageId).classList.add('error'); set(messageId,error.message || 'レポートを読み込めませんでした。'); }
+    const response = await fetch('/auth-config', { cache: 'no-store', redirect: 'error' });
+    if (!response.ok || !window.supabase) throw new Error('認証サービスに接続できません。再度お試しください。');
+    const config = await response.json();
+    const client = window.supabase.createClient(config.url, config.publishableKey);
+    const { data, error } = await client.auth.getSession();
+    if (error || !data?.session?.access_token) return login();
+    const makeRequest = accessToken => fetch('/api/reports/' + match[1], {
+      cache: 'no-store', redirect: 'error', headers: { Authorization: 'Bearer ' + accessToken }
+    });
+    let result = await makeRequest(data.session.access_token);
+    // A session may expire between reading it and the request. Refresh once.
+    if (result.status === 401) {
+      const refreshed = await client.auth.refreshSession();
+      if (refreshed.data?.session?.access_token && !refreshed.error) result = await makeRequest(refreshed.data.session.access_token);
+      if (result.status === 401) { await client.auth.signOut({ scope: 'local' }); return login(); }
+    }
+    if (result.status === 403) {
+      showError('このアカウントでは閲覧できません。ログアウトして検証用アカウントでログインしてください。');
+    } else {
+      if (!result.ok) throw new Error(result.status === 404 ? 'レポートが見つかりません。' : 'レポートを読み込めませんでした。時間をおいて再度お試しください。');
+      renderReport(normalizeReport(await result.json()), 'APIから登録');
+      $(messageId).hidden = true;
+    }
+    const logout = $('report-logout');
+    logout.hidden = false;
+    logout.addEventListener('click', async () => {
+      $('report').hidden = true;
+      try { const { error } = await client.auth.signOut({ scope: 'local' }); if (error) throw error; login(); }
+      catch { showError('ログアウトに失敗しました。画面を閉じ、再度お試しください。'); }
+    });
+    client.auth.onAuthStateChange(event => { if (event === 'SIGNED_OUT') login(); });
+    window.addEventListener('pageshow', event => { if (event.persisted) location.reload(); });
+  } catch (error) { showError(error.message || 'レポートを読み込めませんでした。'); }
 }
 loadSavedReport();
