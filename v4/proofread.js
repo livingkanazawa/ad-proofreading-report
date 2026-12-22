@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { ALL_FIELDS, fieldsForSlot, observedFields, missingContactTargets, faxValueIn, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
+const { ALL_FIELDS, fieldsForSlot, observedFields, missingContactTargets, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
 
 const {validDay, japanDay, resolvePublication} = require('./publication');
 const text = z.string().max(2048);
@@ -118,6 +118,7 @@ function proofread(raw) {
                 (!target_id || (f.printed_value===target.printed_value && src.claim.includes(label)))) &&
               !missingContactTargets(s,field) &&
               (field!=='fax' || (faxValueIn(s.original_text,f.printed_value) && f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) &&
+              (field!=='phone' || (!phoneContextMismatch(s.original_text,f.printed_value) && f.sources.some(src=>src.claim.includes(f.official_value.trim()) && !phoneContextMismatch(src.claim,f.official_value)))) &&
               explainComparison(field,f.printed_value,f.official_value).status==='discrepancy') {
             check.reason='校閲日現在の公式値との相違がありますが、掲載予定日時点の情報は未確認です。 '+time.reason;
             finding(s,f,f.printed_value,f.official_value,check.reason,'current_snapshot');
@@ -157,6 +158,12 @@ function proofread(raw) {
                  !f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) {
           check.status = 'insufficient_evidence';
           check.reason = 'FAXとして記載された原稿値・公式値を確認できません（電話番号と区別してください）';
+          reviewRequired.push(s.slot_id);
+        }
+        else if (field==='phone' && (phoneContextMismatch(s.original_text,f.printed_value) ||
+                 !f.sources.some(src=>src.claim.includes(f.official_value.trim()) && !phoneContextMismatch(src.claim,f.official_value)))) {
+          check.status='insufficient_evidence';
+          check.reason='電話とFAX、または複数番号の対応を確認できません';
           reviewRequired.push(s.slot_id);
         }
         else if (target_id && (f.printed_value !== target.printed_value || !f.sources.some(src => src.claim.includes(label) && src.claim.includes(f.official_value)))) {

@@ -10,11 +10,13 @@ const SUPPLEMENTAL_FIELDS = ['fax', 'url'];
 const ALL_FIELDS = [...FIELDS, ...SUPPLEMENTAL_FIELDS];
 // These patterns are a safety net for clearly printed contact labels, not
 // a complete extraction of URLs/FAX numbers from artwork or QR codes.
+const PHONE_LABEL = /(?:電話(?:番号)?|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])/i;
 const FAX_LABEL = /(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)/i;
 const URL_LABEL = /(?:https?:\/\/|www\.|ＵＲＬ|\bURL\b)/i;
 function observedFields(slot) {
   const text = typeof slot.original_text === 'string' ? slot.original_text : '';
   return [
+    ...(phoneValuesIn(text).length ? ['phone'] : []),
     ...(FAX_LABEL.test(text) ? ['fax'] : []),
     ...(URL_LABEL.test(text) ? ['url'] : [])
   ];
@@ -58,46 +60,87 @@ const digitKanji = value => value.replace(/[〇○零一二三四五六七八九
 function phoneDigits(value,field='phone') {
   if (!nonempty(value)) return null;
   const label = field === 'fax' ? /^(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)(?:番号)?\s*[：:=]?\s*/i :
-    /^(?:電話番号|電話|TEL[：:]?)\s*[：:]?\s*/i;
+    /^(?:電話(?:番号)?|[TＴ][EＥ][LＬ]|[☎℡])\s*[：:=]?\s*/i;
   const digits = digitKanji(normalizeDigits(value.trim()))
-    .replace(label, '').replace(/番$/, '')
-    .replace(/[\s()（）‐‑－−―ー─│｜|–—-]/g, '');
+    .replace(label, '').replace(/番$/, '').trim()
+    .replace(/[\s()（）.．‐‑－−―ー─│｜|–—-]/g, '');
   return /^0\d{9,10}$/.test(digits) ? digits : null;
 }
 // Require an explicitly FAX-labelled number in both the approved transcription
 // and the official claim. A voice telephone number in the same ad cannot stand in for FAX.
-function faxValuesIn(text) {
+function labeledPhoneValues(text,field) {
   if (!nonempty(text)) return [];
-  const matches = text.matchAll(/(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)(?:番号)?[ \t　：:=\r\n]*([0-9０-９〇○零一二三四五六七八九()（）‐‑－−―ー─│｜|–—-][0-9０-９〇○零一二三四五六七八九()（）‐‑－−―ー─│｜|–— \t　-]*)/gi);
-  return [...new Set([...matches].map(m=>phoneDigits(m[1],'fax')).filter(Boolean))];
+  const label = field === 'fax' ? FAX_LABEL.source+'(?:番号)?' : PHONE_LABEL.source;
+  const number = '[0-9０-９〇○零一二三四五六七八九()（）.．‐‑－−―ー─│｜|–—-]';
+  const matches = text.matchAll(new RegExp(label+'[ \t　：:=\r\n]*('+number+'(?:'+number+'|[ \t　])*)','gi'));
+  return [...new Set([...matches].filter(m=>/[ \t　]$/.test(m[1]) ||
+    !/^[A-Za-zＡ-Ｚａ-ｚ0-9０-９]/.test(text.slice(m.index+m[0].length))).map(m=>phoneDigits(m[1],field)).filter(Boolean))];
 }
+const faxValuesIn = text => labeledPhoneValues(text,'fax');
+const phoneValuesIn = text => labeledPhoneValues(text,'phone');
 function faxValueIn(text,value) {
   const number=phoneDigits(value,'fax');
   return !!number && faxValuesIn(text).includes(number);
 }
+// Preserve compatibility with manually transcribed unlabeled numbers, but
+// never accept a FAX-only number or contradict an explicit telephone label.
+function phoneContextMismatch(text,value) {
+  const number=phoneDigits(value);
+  if (!number) return false;
+  const phones=phoneValuesIn(text);
+  return !phones.includes(number) && (phones.length>0 || faxValuesIn(text).includes(number));
+}
 // Only compare clearly delimited local address numbers. Preserve the town,
 // building and floor, and never treat a missing town character as formatting.
+function addressNumber(value) {
+  if (/^\d+$/.test(value)) return value;
+  if (/^[〇○零一二三四五六七八九]+$/.test(value)) return digitKanji(value);
+  if (!/^(?:[一二三四五六七八九]?千)?(?:[一二三四五六七八九]?百)?(?:[一二三四五六七八九]?十)?[一二三四五六七八九]?$/.test(value)) return null;
+  let total=0, pending=0;
+  for (const c of value) {
+    const unit={千:1000,百:100,十:10}[c];
+    if (unit) { total+=(pending || 1)*unit; pending=0; }
+    else pending=Number(digitKanji(c));
+  }
+  return String(total+pending);
+}
+const PREFECTURES = /^(?:北海道|東京都|大阪府|京都府|青森県|岩手県|宮城県|秋田県|山形県|福島県|茨城県|栃木県|群馬県|埼玉県|千葉県|神奈川県|新潟県|富山県|石川県|福井県|山梨県|長野県|岐阜県|静岡県|愛知県|三重県|滋賀県|兵庫県|奈良県|和歌山県|鳥取県|島根県|岡山県|広島県|山口県|徳島県|香川県|愛媛県|高知県|福岡県|佐賀県|長崎県|熊本県|大分県|宮崎県|鹿児島県|沖縄県)/;
+function sameAddressPrefix(a,b) {
+  if (a===b) return true;
+  const pa=a.match(PREFECTURES), pb=b.match(PREFECTURES);
+  if (!!pa===!!pb) return false;
+  // Only omit a prefecture if the rest includes a municipality and is exact.
+  const x=pa?a.slice(pa[0].length):a, y=pb?b.slice(pb[0].length):b;
+  return x===y && /[市区町村]/.test(x);
+}
 function addressParts(value) {
-  const num = '[0-9〇○零一二三四五六七八九]+';
+  const num = '[0-9〇○零一二三四五六七八九十百千]+';
+  const sep = '[‐‑－−―ー─│｜|–—-]';
   const suffix = '(.*)$';
   const rules = [
     [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地)?('+num+')号'+suffix), ['丁目','番','号']],
+    [new RegExp('^(.*?)('+num+')丁目('+num+')'+sep+'('+num+')'+suffix), ['丁目','','']],
     [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地|地号)?'+suffix), ['丁目','番']],
     [new RegExp('^(.*?)('+num+')番(?:地)?('+num+')号'+suffix), ['番','号']],
-    [new RegExp('^(.*?)('+num+')[‐‑－−-]('+num+')[‐‑－−-]('+num+')'+suffix), ['','','']],
-    [new RegExp('^(.*?)('+num+')[‐‑－−-]('+num+')'+suffix), ['','']]
+    [new RegExp('^(.*?)('+num+')'+sep+'('+num+')'+sep+'('+num+')'+suffix), ['','','']],
+    [new RegExp('^(.*?)('+num+')'+sep+'('+num+')'+suffix), ['','']],
+    [new RegExp('^(.*?)('+num+')番地$'), ['番'], true],
+    [new RegExp('^(.*?)('+num+')$'), [''], true]
   ];
-  for (const [pattern, units] of rules) {
+  for (const [pattern, units, terminal] of rules) {
     const m = value.match(pattern);
-    if (!m || !m[1] || /[0-9〇○零一二三四五六七八九]$/.test(m[1])) continue;
-    const numbers = m.slice(2, -1).map(digitKanji);
-    const tail = m.at(-1).trim();
-    // Never accept a partially parsed sequence, e.g. an extra house number.
-    if (/^[0-9〇○零一二三四五六七八九‐‑－−-]/.test(tail)) continue;
+    if (!m || !m[1] || /[0-9〇○零一二三四五六七八九十百千]$/.test(m[1])) continue;
+    if (terminal && !/[市区町村]/.test(m[1])) continue;
+    const numbers = (terminal ? m.slice(2) : m.slice(2,-1)).map(addressNumber);
+    if (numbers.some(n=>n===null)) continue;
+    const tail = terminal ? '' : m.at(-1).trim();
+    if (/^[0-9〇○零一二三四五六七八九十百千‐‑－−―ー─│｜|–—-]/.test(tail)) continue;
     return {prefix:m[1], numbers, units, tail};
   }
   return null;
 }
+// Do not erase a word separator in Latin names or normalize variant glyphs.
+const japaneseSpacing = value=>value.replace(/(?<=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々〇])[ \t　]+(?=[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々〇])/gu,'');
 // Parse a printable website address without altering path/query character case
 // or guessing a different host. A bare www URL does not assert a protocol.
 function websiteParts(value) {
@@ -119,6 +162,7 @@ function websiteParts(value) {
 // Only clear, whitespace-delimited URL strings are recognized here; the
 // visual transcription reviewer still has to enumerate every occurrence.
 function detectedContactValues(slot,field) {
+  if (field==='phone') return phoneValuesIn(slot.original_text);
   if (field==='fax') return faxValuesIn(slot.original_text);
   if (field!=='url' || !nonempty(slot.original_text)) return [];
   return [...new Set([...slot.original_text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"'「」『』（）。、，；]+/gi)]
@@ -145,9 +189,10 @@ function compareField(field, printed, official) {
       (!x.protocol || !y.protocol || x.protocol === y.protocol) ? 'verified' : 'discrepancy';
   }
   if (a === b) return 'verified';
+  if (['company_name','representative','title'].includes(field) && japaneseSpacing(a)===japaneseSpacing(b)) return 'verified';
   if (field === 'address') {
     const x = addressParts(a), y = addressParts(b);
-    if (x && y && x.prefix === y.prefix && x.tail === y.tail &&
+    if (x && y && sameAddressPrefix(x.prefix,y.prefix) && x.tail === y.tail &&
         x.numbers.length === y.numbers.length &&
         x.numbers.every((n,i) => n === y.numbers[i] && (!x.units[i] || !y.units[i] || x.units[i] === y.units[i]))) return 'verified';
   }
@@ -162,7 +207,7 @@ function explainComparison(field, printed, official) {
   else if (status === 'discrepancy') reason = '許容した書式差を除いても文字が異なります。異体字や略称は要確認です';
   else if (printed === official) reason = '原稿値と公式値が完全一致しました';
   else reason = field === 'url' ? 'URLのホスト・パス・クエリ・フラグメントが一致しました（省略された方式は判定外）' : (field === 'phone' || field === 'fax') ? '漢数字・全角数字と区切り記号を正規化すると一致しました' :
-    field === 'address' ? '町名・建物名を保持し、明確な住所数字と書式差を正規化すると一致しました' : '前後の空白と全角数字を正規化すると一致しました';
+    field === 'address' ? '町名・建物名を保持し、明確な住所数字・区切り記号・都道府県の省略を正規化すると一致しました' : '前後の空白・和文内の空白と全角数字を正規化すると一致しました';
   return {status, reason};
 }
 
@@ -227,7 +272,7 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
       keys.push(key);
     }
     keysBySlot.set(slot.slot_id,keys);
-    for (const field of SUPPLEMENTAL_FIELDS) if (missingContactTargets(slot,field))
+    for (const field of ['phone',...SUPPLEMENTAL_FIELDS]) if (missingContactTargets(slot,field))
       errors.push({code:'multiple_contact_targets_missing',slot_id:slot.slot_id,field});
   }
   for (const check of checks) {
@@ -275,6 +320,9 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
       }
       if (check.field === 'fax' && (!faxValueIn(slots.get(check.slot_id)?.original_text,check.printed_value) ||
           !sources.some(src=>validSource(src) && faxValueIn(src.claim,check.official_value)))) errors.push({code:'fax_context_missing',key});
+      if (check.field === 'phone' && nonempty(check.official_value) && (phoneContextMismatch(original,check.printed_value) ||
+          !sources.some(src=>validSource(src) && src.claim.includes(check.official_value?.trim() || '\0') &&
+            !phoneContextMismatch(src.claim,check.official_value)))) errors.push({code:'phone_context_mismatch',key});
       if (!sources.some(validSource)) {
         errors.push({ code: 'missing_evidence', key });
       }
@@ -372,4 +420,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, checkKey, fieldTargets };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets };

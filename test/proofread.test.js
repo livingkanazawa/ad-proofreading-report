@@ -163,3 +163,22 @@ test('publication date controls representative and title findings, including a f
   assert.equal(tentative.items[0].origin,'current_snapshot');
   assert.match(tentative.items[0].reason,/掲載予定日時点の情報は未確認/);
 });
+
+test('vertical phones require correct context and multiple printed telephone targets', () => {
+  const data=structuredClone(fixture);
+  data.slots[0].original_text+='\n電話（〇九九）一二三│四五六七番\nFAX 099-123-4568';
+  data.facts=data.facts.filter(f=>f.slot_id!=='A'||f.field!=='phone');
+  const f={slot_id:'A',field:'phone',printed_value:'（〇九九）一二三│四五六七',official_value:'099-123-4568',
+    sources:[{url:'https://example.invalid/contact',checked_at:data.reviewedAt,claim:'FAX 099-123-4568'}]};
+  data.facts.push(f);
+  let report=proofread(data).report;
+  const phone=()=>report.verificationChecks.find(x=>x.slot_id==='A'&&x.field==='phone');
+  assert.equal(phone().status,'insufficient_evidence');
+  f.sources[0].claim='電話 099-123-4568';
+  report=proofread(data).report;
+  assert.equal(phone().status,'discrepancy');
+  data.slots[0].original_text+='\n電話 099-123-4569';
+  report=proofread(data).report;
+  assert.equal(phone().status,'insufficient_evidence');
+  assert.ok(report.audit_v4.errors.some(e=>e.code==='multiple_contact_targets_missing'&&e.field==='phone'));
+});

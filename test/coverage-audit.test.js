@@ -230,3 +230,53 @@ test('multiple distinct visible contacts cannot be certified using just one valu
   assert.ok(!result.errors.some(e=>e.code==='multiple_contact_targets_missing'));
   assert.equal(result.pending.length,4);
 });
+
+test('vertical phone labels and distinct offices are detected without mistaking FAX for telephone', () => {
+  const {phoneValuesIn,phoneContextMismatch,compareField} = require('../v4/coverage-audit');
+  const text='本社 電話（〇九九）一二三│四五六七番\n営業所 ＴＥＬ：099.123.4568\nＦＡＸ 099-123-4569';
+  assert.deepEqual(phoneValuesIn(text),['0991234567','0991234568']);
+  assert.ok(phoneContextMismatch(text,'099-123-4569'));
+  assert.ok(!phoneContextMismatch(text,'099-123-4568'));
+  assert.ok(phoneContextMismatch('FAX 099-123-4569','099-123-4569'));
+  assert.ok(!phoneContextMismatch('TEL 099-123-4569 FAX 099-123-4569','099-123-4569'));
+  assert.equal(compareField('phone','ＴＥＬ：099.123.4568','099-123-4568'),'verified');
+  const s={slot_id:'A',advertiser:'見本',original_text:text,applicable_fields:['company_name']};
+  const result=auditCoverage([s],[]);
+  assert.ok(result.errors.some(e=>e.code==='multiple_contact_targets_missing'&&e.field==='phone'));
+  assert.ok(result.pending.some(e=>e.key==='A:phone'));
+});
+
+test('telephone checks cannot use a FAX number when the printed value and source are otherwise exact', () => {
+  const s={slot_id:'A',advertiser:'見本',original_text:'電話 099-123-4567 FAX 099-123-4568',applicable_fields:['phone','fax']};
+  const c={slot_id:'A',field:'phone',status:'verified',printed_value:'099-123-4568',official_value:'099-123-4568',
+    sources:[{...evidence,claim:'TEL 099-123-4568'}]};
+  assert.ok(auditCoverage([s],[c]).errors.some(e=>e.code==='phone_context_mismatch'));
+  c.printed_value='099-123-4567'; c.official_value='099-123-4567';
+  c.sources=[{...evidence,claim:'FAX 099-123-4567'}];
+  assert.ok(auditCoverage([s],[c]).errors.some(e=>e.code==='phone_context_mismatch'));
+  c.sources=[{...evidence,claim:'電話 099-123-4567'}];
+  assert.equal(auditCoverage([s],[c]).coverage.compared_fields,1);
+});
+
+test('Japanese address cardinal numbers, vertical separators and optional prefecture are compared conservatively', () => {
+  const {compareField}=require('../v4/coverage-audit');
+  for (const [a,b,expected] of [
+    ['見本市中央二〇番二十三号','石川県見本市中央20-23','verified'],
+    ['見本市中央二丁目一五│一','石川県見本市中央2-15-1','verified'],
+    ['見本市北町五四一番地','石川県見本市北町541','verified'],
+    ['見本市中央二〇番二十三号','石川県見本市中央20-24','discrepancy'],
+    ['見本市中央二丁目一五│一','石川県見本市中央1-15-1','discrepancy'],
+    ['見本市中央ニ173','石川県見本市中央町ニ173','discrepancy'],
+    ['石川県見本市北町541','富山県見本市北町541','discrepancy'],
+    ['見本市中央二丁目一五│一 見本ビル','見本市中央2-15-1見本ビル5F','discrepancy']
+  ]) assert.equal(compareField('address',a,b),expected,a+' / '+b);
+});
+
+test('Japanese internal whitespace is harmless but variants and Latin separation remain distinct', () => {
+  const {compareField}=require('../v4/coverage-audit');
+  assert.equal(compareField('company_name','株式会社　見本','株式会社見本'),'verified');
+  assert.equal(compareField('representative','髙橋　誠','髙橋誠'),'verified');
+  assert.equal(compareField('representative','髙橋 誠','高橋誠'),'discrepancy');
+  assert.equal(compareField('company_name','株式会社A B','株式会社AB'),'discrepancy');
+  assert.equal(compareField('company_name','株式会社ミンクス','株式会社ミングス'),'discrepancy');
+});

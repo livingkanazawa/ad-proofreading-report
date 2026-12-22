@@ -128,6 +128,27 @@ def profile(html):
     return values
 
 
+# Recognize explicitly labelled domestic phone numbers even when printed
+# vertically in kanji with no space after 電話. Keep the literal ink value.
+_PHONE_LABEL = r'(?:電話(?:番号)?|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])'
+_PHONE_CHARS = r'0-9０-９〇○零一二三四五六七八九()（）.．‐‑－−―ー─│｜|–—'
+_PHONE_PATTERN = re.compile(_PHONE_LABEL + r'[ \t　：:=\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
+_PHONE_DIGITS = str.maketrans('０１２３４５６７８９〇○零一二三四五六七八九', '0123456789000123456789')
+_PHONE_SEPARATORS = re.compile(r'[\s()（）.．‐‑－−―ー─│｜|–—-]')
+
+
+def printed_phones(text):
+    values = {}
+    for match in _PHONE_PATTERN.finditer(text):
+        if not re.search(r'[ \t　]$', match[1]) and re.match(r'[A-Za-zＡ-Ｚａ-ｚ0-9０-９]', text[match.end():]):
+            continue
+        raw = match[1].strip()
+        digits = _PHONE_SEPARATORS.sub('', raw.translate(_PHONE_DIGITS))
+        if re.fullmatch(r'0[0-9]{9,10}', digits):
+            values.setdefault(digits, raw)
+    return values
+
+
 def printed_values(text):
     values = {f:set() for f in FIELDS}
     for line in text.splitlines():
@@ -148,6 +169,7 @@ def printed_values(text):
                 values['representative'].add(parts[2])
             elif re.fullmatch(r'(?:株式会社|有限会社|合同会社).+|.+(?:株式会社|有限会社|合同会社)', line):
                 values['company_name'].add(line)
+    values['phone'] = set(printed_phones(text).values())
     return {k:next(iter(v)) for k,v in values.items() if len(v)==1}
 
 

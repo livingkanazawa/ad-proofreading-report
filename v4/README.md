@@ -60,7 +60,7 @@ OCRにはTesseract 5と指定言語のtraineddataが必要。必要に応じてT
 
 1. 各ページのslot_candidatesを原稿と見比べる。座標は回転前のポイント単位。罫線で囲まれた領域、矩形、画像、余白で分かれた文字群、候補がないページ全体を拾う。装飾や入れ子による重複、罫線だけの枠、全面画像内の複数広告に注意。通常読みと縦読みは別候補で、誤読を含む。
 2. draft.jsonの枠と照合記録を一緒に分割・統合し、広告主を記入する。初期状態は全枠5項目が未調査。広告主名は自動確定しない。
-3. 枠・項目ごとに公式情報を確認しsourcesにURL、checked_at（例 2026-04-01T09:30:00+09:00）、claimを記録する。従来の日付のみも許容。verifiedとdiscrepancyでprinted_valueとofficial_valueを渡すと判定の矛盾を検出する。前後空白と全角数字、電話の一部区切りだけを吸収する。表記差は要確認。
+3. 枠・項目ごとに公式情報を確認しsourcesにURL、checked_at（例 2026-04-01T09:30:00+09:00）、claimを記録する。従来の日付のみも許容。verifiedとdiscrepancyでprinted_valueとofficial_valueを渡すと判定の矛盾を検出する。前後空白・和文内の空白と全角数字、電話の漢数字と区切り記号、明確な住所数字と同一市区町村の都道府県省略を吸収する。社名・人名の異体字、町名・建物名・階数は保持する。
 4. 根拠不足はinsufficient_evidence、照合不能はunverifiableで未完了とする。not_foundは有効なログ2件以上でもunresolvedに残り、complete=falseとなる。
 5. MCP登録結果のreadbackは保存直後の再取得と監査込みJSON比較を示す。verifiedは一致、missingは行なし、mismatchは内容差、unavailableは取得失敗。書き込み済みのため自動再登録せず返却IDで確認する。
 
@@ -123,7 +123,7 @@ page_count は元PDFのページ数。校閲結果の audit_v4.pages で missing
 }
 ```
 
-printed は任意。省略時は転記の独立した法人名行・役職氏名・住所や電話のラベル付き行から抽出する。印刷値が転記に一致しなければ根拠不足。例のドメインは実在しない。PDFから自動でURLを採用しない。
+printed は任意。省略時は転記の独立した法人名行・役職氏名・住所や電話のラベル付き行から抽出する。電話は「電話（〇九九）一二三│四五六七番」等、ラベル直後の縦書き漢数字も候補にする。異なる電話番号が複数あれば単一の値に自動確定せず、拠点別の field_targets を確認する。FAXにだけ付いた番号は電話の根拠にできない。印刷値が転記に一致しなければ根拠不足。例のドメインは実在しない。PDFから自動でURLを採用しない。
 
 ```sh
 python3 tools/official.py /private/review.json /private/sites.json --fetch-approved > /private/checked.json
