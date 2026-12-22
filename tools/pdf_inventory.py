@@ -18,10 +18,12 @@ from pathlib import Path
 
 if __package__:
     from .layout import names, proposals, trade_names
+    from .native_text import reconstruct_native_lines
 else:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     from layout import names, proposals, trade_names
+    from native_text import reconstruct_native_lines
 
 
 def vertical_words(page):
@@ -79,6 +81,7 @@ def enrich(candidate, page, rect, ocr):
     if "jpn_vert" in langs:
         vertical = read_crop(page, rect, "jpn_vert", True)
     native = [line["text"] for line in candidate["lines"]]
+    native_names = [line["text"] for line in candidate["lines"] if not line.get("ambiguous_vertical")]
     preferred, other = (vertical, normal) if rect.height > rect.width*1.35 else (normal, vertical)
     if not preferred["words"] or (not names(preferred["lines"]) and names(other["lines"])):
         preferred, other = other, preferred
@@ -89,16 +92,16 @@ def enrich(candidate, page, rect, ocr):
         return -1
 
     readings = [preferred]
-    if not names(native) and preferred["words"] and heading_quality(preferred) < 60:
+    if not names(native_names) and preferred["words"] and heading_quality(preferred) < 60:
         upright = preferred is vertical
         retry = read_crop(page, rect, "jpn_vert" if upright else horizontal, upright, 144)
         candidate["retry_ocr"] = retry
         readings.append(retry)
         readings.sort(key=heading_quality, reverse=True)
-    options = names(native + [line for r in readings for line in r["lines"]] + other["lines"])
+    options = names(native_names + [line for r in readings for line in r["lines"]] + other["lines"])
     flags = []
     if not options:
-        options = trade_names(native) or trade_names(preferred["lines"])
+        options = trade_names(native_names) or trade_names(preferred["lines"])
         if options:
             flags.append("weak_trade_name")
     if len(options) > 1:
@@ -152,15 +155,20 @@ def regions(page, number, ocr):
         # Clip native text independently because one PDF block can span two ads.
         lines = [line for block in page.get_text("dict", clip=rect, flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
                  for line in block.get("lines", [])]
+        reconstructed, fragments, merges = reconstruct_native_lines(lines)
         candidates.append({
             "slot_id": f"P{number:03d}-S{index:04d}",
             "bbox": list(box), "kinds": sorted(boxes[box]),
-            "lines": [{"text": "".join(s["text"] for s in line["spans"]),
-                       "vertical": bool(line["wmode"] or abs(line["dir"][1]) > 0.7)}
-                      for line in lines],
+            "lines": reconstructed,
+            "native_fragments": fragments,
+            "native_merge_count": merges,
         })
         candidate = candidates[-1]
         enrich(candidate, page, rect, ocr)
+        if merges:
+            candidate["flags"].append("native_vertical_reassembled")
+        if any(line["ambiguous_vertical"] for line in reconstructed):
+            candidate["flags"].append("native_vertical_disconnected")
         if "uncovered_text" in candidate["kinds"]:
             candidate["flags"].append("uncovered_text")
         if "page" in candidate["kinds"]:

@@ -1,11 +1,11 @@
 """Page-space region proposals from rules and ink. All units are PDF points."""
 import re
-import cv2
 import fitz
-import numpy as np
 
 
 def proposals(page, boxes):
+    import cv2
+    import numpy as np
     bounds = page.rect * page.derotation_matrix
     scale = min(2, 4000 / max(bounds.width, bounds.height))
     pix = page.get_pixmap(matrix=page.derotation_matrix * fitz.Matrix(scale, scale),

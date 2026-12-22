@@ -104,6 +104,8 @@ python3 tools/prepare_review.py /private/paper.pdf --ocr jpn+jpn_vert > /private
 
 zoomは新規ディレクトリを指定する。各枠のPNGは最大600dpi、長辺約5000px。8pt未満の文字、低信頼度または読取不能の枠には、OCR指定時に detail_ocr の追加読みを残す。主読みを上書きしない。小さな文字層が画像処理から漏れた場合は uncovered_text に残す。過剰候補も生じるため、PDFと全ページを照合する。
 
+縦書きの文字層が1文字ずつ分断されている場合は、各広告枠内で座標を使い仮の縦読みを組み立てる。元の文字・座標・順序は native_fragments に保持し、lines の fragment_indices で照合できる。native_vertical_reassembled は機械による仮読み、native_vertical_disconnected は同一列に離れた字群や競合が残ることを示す。後者から断片的な社名を自動採用しない。過度な詰め・字間・組文字・混在方向は紙面で確認し、同じ列の異なる項目の結合にも注意する。文字列は確定した原文ではない。
+
 page_count は元PDFのページ数。校閲結果の audit_v4.pages で missing（台帳に残った枠なし）、review（未承認・警告・低信頼度の枠あり）を確認する。例外で解析できなかったページは page_analysis_failed、候補なしは no_frame_detected で再確認する。これらの仮枠を広告数に含めない。全ページに候補があっても、全枠の確認を証明できない間は掲載保留になる。転記MCPでも既知の総ページ数を page_count に渡せる。1回の校閲上限は200枠・512 KiB。分割時は全原稿の確認完了としない。
 
 ### 2. 広告主単位で一次情報を確認する
