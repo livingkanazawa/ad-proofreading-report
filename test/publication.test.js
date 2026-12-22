@@ -56,8 +56,15 @@ test('report saving independently checks timeline and chosen sources against pub
   const c={slot_id:'A',field:'representative',status:'discrepancy',printed_value:old.value,official_value:next.value,
     official_timeline:[old,next],sources:next.sources,time_basis:'official_timeline',comparison_date:'2027-01-01',effective_from:'2027-01-01'};
   const audit=auditCoverage([s],[c],reviewedAt,'2027-01-01');
-  assert.equal(audit.complete,true);
+  // The printed title is independently applicable even in a name-only manifest.
+  assert.equal(audit.complete,false);
+  assert.ok(audit.pending.some(x=>x.key==='A:title'));
   assert.equal(audit.coverage.compared_fields,1);
+  const title={...c,field:'title',status:'verified',printed_value:'代表取締役',official_value:'代表取締役',
+    official_timeline:[{...old,value:'代表取締役'},{...next,value:'代表取締役'}]};
+  const full=auditCoverage([s],[c,title],reviewedAt,'2027-01-01');
+  assert.equal(full.complete,true);
+  assert.equal(full.coverage.compared_fields,2);
   for(const change of [
     {official_value:old.value,status:'verified',sources:old.sources},
     {sources:old.sources},
