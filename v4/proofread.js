@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { ALL_FIELDS, fieldsForSlot, observedFields, missingContactTargets, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
+const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
 
 const {validDay, japanDay, resolvePublication} = require('./publication');
 const text = z.string().max(2048);
@@ -116,7 +116,7 @@ function proofread(raw) {
               f.sources.every(src=>currentSource(src,data.reviewedAt)) &&
               f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
                 (!target_id || (f.printed_value===target.printed_value && src.claim.includes(label)))) &&
-              !missingContactTargets(s,field) &&
+              !unscopedMultiTarget(s,field,target_id) &&
               (field!=='fax' || (faxValueIn(s.original_text,f.printed_value) && f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) &&
               (field!=='phone' || (!phoneContextMismatch(s.original_text,f.printed_value) && f.sources.some(src=>src.claim.includes(f.official_value.trim()) && !phoneContextMismatch(src.claim,f.official_value)))) &&
               explainComparison(field,f.printed_value,f.official_value).status==='discrepancy') {
@@ -125,9 +125,9 @@ function proofread(raw) {
           }
           reviewRequired.push(s.slot_id);
         }
-        else if (missingContactTargets(s,field)) {
+        else if (unscopedMultiTarget(s,field,target_id) && !unavailable) {
           check.status = 'insufficient_evidence';
-          check.reason = '同一枠内の複数連絡先を field_targets で別々に列挙してください';
+          check.reason = '共同広告または複数の印字項目は field_targets で法人・人物・事業所ごとに個別列挙してください';
           reviewRequired.push(s.slot_id);
         }
         else if ((target_id || observedFields(s).includes(field)) && unavailable === 'not_applicable') {
@@ -189,6 +189,9 @@ function proofread(raw) {
     projectName: data.document_id, reviewedAt: data.reviewedAt, ...(data.publication_date?{publication_date:data.publication_date}:{}), advertiserManifest: manifest,
     verificationChecks, items, finalVerdict: '要確認（原稿全枠の網羅性と指摘内容は人が確認してください）'
   });
+  for (const error of report.audit_v4.errors || []) {
+    if (['multiple_identity_targets_missing','multiple_contact_targets_missing'].includes(error.code)) reviewRequired.push(error.slot_id);
+  }
   return { document_id: data.document_id, report, reviewRequired: [...new Set(reviewRequired)],
     rejected: data.slots.filter(s => s.review === 'rejected'), manifest_verified: false };
 }

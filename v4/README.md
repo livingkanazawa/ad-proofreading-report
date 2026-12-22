@@ -125,6 +125,10 @@ page_count は元PDFのページ数。校閲結果の audit_v4.pages で missing
 
 printed は任意。省略時は転記の独立した法人名行・役職氏名・住所や電話のラベル付き行から抽出する。電話は「電話（〇九九）一二三│四五六七番」等、ラベル直後の縦書き漢数字も候補にする。異なる電話番号が複数あれば単一の値に自動確定せず、拠点別の field_targets を確認する。FAXにだけ付いた番号は電話の根拠にできない。印刷値が転記に一致しなければ根拠不足。例のドメインは実在しない。PDFから自動でURLを採用しない。
 
+共同広告や複数人の役職・氏名は、1枠を1法人・1名とはみなさない。明瞭な法人名行や役職付き氏名行（縦組みで分割された会長・社長を含む）を候補として抽出し、複数あれば個別の field_targets がない限り台帳の完了を認めない。企業名・代表者・役職・拠点・連絡先を別々に登録する。タイトルの個別 target は人物名を label、印字された役職を printed_value とする。共同枠の照合は単一の未指定対象に紐づけず、出典に対象の label と公式値を含める。原稿上の社名自体に誤りがある場合など、同一対象の根拠が不足するときは無理に確定しない。検出は明瞭な文字列に限定した補助監査であり、法人・人物の総数や兼務・役職後置・画像化文字を保証しない。紙面から台帳を作る際に全員・全法人を列挙する。
+
+未登録候補は audit_v4.errors の multiple_identity_targets_missing / multiple_contact_targets_missing に記録し、coverage.undeclared_target_candidates はその件数（照合項目数とは別集計）を表示する。未登録が残っても根拠と対応が明確な別項目の照合件数は保持し、全項目照合枠数には含めない。企業名の英字全半角と建物の明確な階表記（例 6F／6階）は書式差として扱うが、異体字・町名・階数・明記された丁目と番号の違いは保持する。
+
 ```sh
 python3 tools/official.py /private/review.json /private/sites.json --fetch-approved > /private/checked.json
 node tools/freeze.cjs /private/checked.json /private/prediction.json

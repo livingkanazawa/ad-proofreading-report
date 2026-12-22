@@ -182,3 +182,22 @@ test('vertical phones require correct context and multiple printed telephone tar
   assert.equal(phone().status,'insufficient_evidence');
   assert.ok(report.audit_v4.errors.some(e=>e.code==='multiple_contact_targets_missing'&&e.field==='phone'));
 });
+
+test('joint advertising blocks single unscoped facts and preserves independent explicit checks',()=>{
+  const reviewedAt='2026-12-22';
+  const slot={slot_id:'J',page:1,bbox:[0,0,100,100],advertiser:'架空共同広告',review:'approved',extraction_confidence:1,
+    original_text:'株式会社見本\n有限会社架空\n電話 099-123-4567'};
+  const fact={slot_id:'J',field:'company_name',printed_value:'株式会社見本',official_value:'株式会社見本',sources:[{url:'https://example.invalid/',checked_at:reviewedAt,claim:'株式会社見本'}]};
+  const input={document_id:'synthetic-joint',reviewedAt,slots:[slot],facts:[fact]};
+  let r=proofread(input);
+  assert.equal(r.report.verificationChecks[0].status,'insufficient_evidence');
+  assert.ok(r.reviewRequired.includes('J'));
+  assert.equal(r.report.audit_v4.coverage.undeclared_target_candidates,2);
+  slot.field_targets=[{field:'company_name',target_id:'org0',label:'株式会社見本',printed_value:'株式会社見本'}];
+  fact.target_id='org0';
+  r=proofread(input);
+  assert.equal(r.report.verificationChecks[0].status,'verified');
+  assert.equal(r.report.audit_v4.coverage.compared_fields,1);
+  assert.equal(r.report.audit_v4.coverage.undeclared_target_candidates,1);
+  assert.equal(r.report.audit_v4.coverage.fully_compared_slots,0);
+});

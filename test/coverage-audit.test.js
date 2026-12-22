@@ -280,3 +280,69 @@ test('Japanese internal whitespace is harmless but variants and Latin separation
   assert.equal(compareField('company_name','株式会社A B','株式会社AB'),'discrepancy');
   assert.equal(compareField('company_name','株式会社ミンクス','株式会社ミングス'),'discrepancy');
 });
+
+test('joint legal-name lines require distinct targets, including five organizations',()=>{
+  const {detectedIdentityValues}=require('../v4/coverage-audit');
+  const names=['見本漁業協同組合','架空信用漁業協同組合連合会 見本支店','架空漁業共済組合 見本事務所','架空共済水産業協同組合連合会 見本支店','架空漁業信用基金協会 見本支所'];
+  const s={slot_id:'J',advertiser:'架空漁業グループ',original_text:names.join('\n')+'\n'+names[0],applicable_fields:['company_name']};
+  assert.deepEqual(detectedIdentityValues(s,'company_name'),names);
+  let audit=auditCoverage([s],[]);
+  assert.equal(audit.coverage.undeclared_target_candidates,5);
+  s.field_targets=names.map((n,i)=>({field:'company_name',target_id:'org'+i,label:n,printed_value:n}));
+  const fact=(n,i)=>({slot_id:'J',field:'company_name',target_id:'org'+i,status:'verified',printed_value:n,official_value:n,sources:[{...evidence,claim:n}]});
+  assert.equal(auditCoverage([s],names.map(fact)).complete,true);
+  s.field_targets.pop();
+  audit=auditCoverage([s],names.slice(0,4).map(fact));
+  assert.equal(audit.complete,false);
+  assert.equal(audit.coverage.compared_fields,4);
+  assert.equal(audit.coverage.partially_compared_slots,1);
+  assert.equal(audit.coverage.undeclared_target_candidates,1);
+});
+
+test('multiple named professionals and roles are separate and do not invalidate independently checked company name',()=>{
+  const s={slot_id:'P',advertiser:'架空税理士法人',original_text:'税理士法人架空\n公認会計士・税理士 青木一郎\n公認会計士・税理士 青木二郎\n代表取締役社長\n電話 099-123-4567',applicable_fields:['company_name','representative','title','phone']};
+  const {detectedPeople}=require('../v4/coverage-audit');
+  assert.deepEqual(detectedPeople(s),[{name:'青木一郎',role:'公認会計士・税理士'},{name:'青木二郎',role:'公認会計士・税理士'}]);
+  const c={slot_id:'P',field:'company_name',status:'verified',printed_value:'税理士法人架空',official_value:'税理士法人架空',sources:[{...evidence,claim:'税理士法人架空'}]};
+  const audit=auditCoverage([s],[c]);
+  assert.equal(audit.coverage.compared_fields,1);
+  assert.equal(audit.coverage.undeclared_target_candidates,4);
+  assert.ok(audit.errors.some(e=>e.field==='representative'));
+  assert.ok(audit.errors.some(e=>e.field==='title'));
+  assert.equal(audit.coverage.fully_compared_slots,0);
+  assert.ok(auditCoverage([s],[c,{slot_id:'P',field:'representative',status:'not_applicable',reason:'なし'}]).errors.some(e=>e.code==='printed_identity_not_applicable'));
+});
+
+test('joint organizations block an unscoped comparison even with legal names enumerated',()=>{
+  const s={slot_id:'J',advertiser:'架空合同広告',original_text:'株式会社見本\n有限会社架空\n電話 099-123-4567',applicable_fields:['company_name','phone'],
+    field_targets:['株式会社見本','有限会社架空'].map((n,i)=>({field:'company_name',target_id:'org'+i,label:n,printed_value:n}))};
+  const phone={slot_id:'J',field:'phone',status:'verified',printed_value:'099-123-4567',official_value:'099-123-4567',sources:[{...evidence,claim:'株式会社見本 電話 099-123-4567'}]};
+  assert.ok(auditCoverage([s],[phone]).errors.some(e=>e.code==='multiple_target_unscoped_check'));
+  s.field_targets.push({field:'phone',target_id:'org0',label:'株式会社見本',printed_value:'099-123-4567'});
+  assert.ok(!auditCoverage([s],[{...phone,target_id:'org0'}]).errors.some(e=>e.code==='multiple_target_unscoped_check'));
+});
+
+test('width of Latin letters and unambiguous building floors are formatting, not name or address errors',()=>{
+  const {compareField}=require('../v4/coverage-audit');
+  assert.equal(compareField('company_name','税理士法人ＡＣ','税理士法人AC'),'verified');
+  assert.equal(compareField('company_name','税理士法人ＡＣ','税理士法人AD'),'discrepancy');
+  assert.equal(compareField('address','架空市見本町四│一三三ＫＣビル6F','架空市見本町4丁目133番地 KCビル6階'),'verified');
+  assert.equal(compareField('address','架空市見本町3-1-10見本ビル二F','架空市見本町3丁目1番10号見本ビル2階'),'verified');
+  assert.equal(compareField('address','架空市見本町3-1-10見本ビル二F','架空市見本町3丁目1番10号見本ビル3階'),'discrepancy');
+  assert.equal(compareField('address','架空市見本町3-1-10見本ビル二F','架空市見本町3丁目1番10号別ビル2階'),'discrepancy');
+  assert.equal(compareField('address','架空市見本町1丁目18番','架空市見本町1番18号'),'discrepancy');
+});
+
+test('split vertical title lines identify multiple people as candidates without guessing missing glyphs',()=>{
+  const {detectedPeople}=require('../v4/coverage-audit');
+  const s={slot_id:'V',advertiser:'株式会社見本',original_text:'株式会社見本\n代表取締役\n会\n長\n青木一郎\n代表取締役\n社\n長\n青木二郎'};
+  assert.deepEqual(detectedPeople(s),[{name:'青木一郎',role:'代表取締役会長'},{name:'青木二郎',role:'代表取締役社長'}]);
+  assert.equal(auditCoverage([s],[]).coverage.undeclared_target_candidates,4);
+});
+
+test('a complete following professional line is not mistaken for the preceding role\'s person name',()=>{
+  const {detectedPeople}=require('../v4/coverage-audit');
+  assert.deepEqual(detectedPeople({original_text:'公認会計士\n青木一郎\n税理士\n税理士青木二郎'}),[
+    {name:'青木一郎',role:'公認会計士'},{name:'青木二郎',role:'税理士'}
+  ]);
+});

@@ -18,12 +18,13 @@ function observedFields(slot) {
   return [
     ...(phoneValuesIn(text).length ? ['phone'] : []),
     ...(FAX_LABEL.test(text) ? ['fax'] : []),
-    ...(URL_LABEL.test(text) ? ['url'] : [])
+    ...(URL_LABEL.test(text) ? ['url'] : []),
+    ...(['company_name','representative','title'].filter(field=>detectedIdentityValues(slot,field).length>0 || (field==='title' && detectedPeople(slot).length>0)))
   ];
 }
 function fieldsForSlot(slot, base=FIELDS) {
   return [...new Set([...base, ...observedFields(slot),
-    ...(Array.isArray(slot.field_targets) ? slot.field_targets.filter(t=>SUPPLEMENTAL_FIELDS.includes(t?.field)).map(t=>t.field) : [])])];
+    ...(Array.isArray(slot.field_targets) ? slot.field_targets.filter(t=>ALL_FIELDS.includes(t?.field)).map(t=>t.field) : [])])];
 }
 const TERMINAL = new Set(['verified', 'discrepancy', 'not_found', 'not_applicable']);
 const STATES = new Set([...TERMINAL, 'not_started', 'searching', 'blocked', 'insufficient_evidence', 'unverifiable']);
@@ -54,6 +55,7 @@ function validSource(source) {
 // Japanese vertical typography uses kanji digits and a vertical bar for telephone
 // separators. Do not guess ambiguous OCR glyphs or strip arbitrary letters.
 const jpDigits = '〇○零一二三四五六七八九';
+const normalizeLatin = value => value.replace(/[Ａ-Ｚａ-ｚ]/g,c=>String.fromCharCode(c.charCodeAt(0)-0xfee0));
 const normalizeDigits = value => value.replace(/[０-９]/g, c => String.fromCharCode(c.charCodeAt(0) - 0xfee0));
 const digitKanji = value => value.replace(/[〇○零一二三四五六七八九]/g,
   c => String(Math.max(0, jpDigits.indexOf(c) - 2)));
@@ -121,6 +123,7 @@ function addressParts(value) {
     [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地)?('+num+')号'+suffix), ['丁目','番','号']],
     [new RegExp('^(.*?)('+num+')丁目('+num+')'+sep+'('+num+')'+suffix), ['丁目','','']],
     [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地|地号)?'+suffix), ['丁目','番']],
+    [new RegExp('^(.*?)('+num+')丁目('+num+')'+suffix), ['丁目','']],
     [new RegExp('^(.*?)('+num+')番(?:地)?('+num+')号'+suffix), ['番','号']],
     [new RegExp('^(.*?)('+num+')'+sep+'('+num+')'+sep+'('+num+')'+suffix), ['','','']],
     [new RegExp('^(.*?)('+num+')'+sep+'('+num+')'+suffix), ['','']],
@@ -168,11 +171,82 @@ function detectedContactValues(slot,field) {
   return [...new Set([...slot.original_text.matchAll(/(?:https?:\/\/|www\.)[^\s<>"'「」『』（）。、，；]+/gi)]
     .map(m=>m[0]).filter(v=>websiteParts(v)))];
 }
-function missingContactTargets(slot,field) {
-  const values=detectedContactValues(slot,field);
-  if (values.length<2) return false;
+// Conservative identity candidates from separate printed lines. Never split a
+// logo or run prose by guessing; the reviewer must enumerate all entities.
+const LEGAL_FORM='(?:株式会社|有限会社|合同会社|合資会社|合名会社|税理士法人|弁護士法人|司法書士法人|行政書士法人|医療法人|学校法人|社会福祉法人|公益社団法人|一般社団法人|公益財団法人|一般財団法人)';
+const orgName=new RegExp('^(?:'+LEGAL_FORM+'[^。！？!?,:：、]{1,55}|[^。！？!?,:：、]{1,55}'+LEGAL_FORM+'|[^。！？!?,:：、]{1,55}(?:協同組合(?:連合会)?|漁業共済組合|漁業信用基金協会)(?:[ 　]*(?:[^。！？!?,:：、]{1,20}(?:支店|支所|事務所|事業本部)))?)$');
+const rolePart='(?:代表取締役(?:会長|社長)?|取締役(?:会長|社長)?|代表理事|理事長|副理事長|総支配人|支店長|所長|院長|会長|社長|代表(?:税理士|弁護士|司法書士|行政書士)|公認会計士|税理士|弁護士|司法書士|行政書士)';
+const rolePrefix=new RegExp('^'+rolePart);
+const roleOnly=new RegExp('^(?:'+rolePart+'[ ・　]*)+$');
+const personLine=new RegExp('^((?:'+rolePart+'[ ・　]*)+)([\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}々ヶー][\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}々ヶー 　]{1,25})$','u');
+const linesOf=slot=>typeof slot.original_text==='string'?slot.original_text.split(/\r?\n/).map(v=>v.trim()).filter(Boolean):[];
+function distinctValues(field,values) {
+  const out=[];
+  for (const value of values) if (!out.some(v=>compareField(field,v,value)==='verified')) out.push(value);
+  return out;
+}
+function detectedPeople(slot) {
+  const out=[],lines=linesOf(slot);
+  const plausibleName=name=>name.replace(/[ 　]/g,'').length>=2 && name.length<=25 &&
+    /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶー 　]+$/u.test(name) &&
+    !rolePrefix.test(name) && !orgName.test(name) &&
+    !/^(?:法人|の|が|を|として)/.test(name) &&
+    !/(?:募集|紹介|一覧|事務所|法人|求人|就任|挨拶|あいさつ|支店|営業所|事業所|本社)$/.test(name);
+  function add(role,name) {
+    if (plausibleName(name) && !out.some(x=>compareField('representative',x.name,name)==='verified' && x.role===role)) out.push({name,role});
+  }
+  for (let i=0;i<lines.length;i++) {
+    const line=lines[i];
+    if (line.length>100 || orgName.test(line)) continue;
+    if (roleOnly.test(line)) {
+      // Some vertical transcriptions retain the title and person on separate
+      // lines. Only join the specific split 会長/社長 suffix, never arbitrary words.
+      let role=line,j=i+1;
+      if (/取締役$/.test(role) && /^[会社]$/.test(lines[j] || '') && lines[j+1]==='長') {
+        role+=lines[j]+lines[j+1];j+=2;
+      }
+      if (lines[j]) add(role,lines[j]);
+      continue;
+    }
+    const m=line.match(personLine);
+    if (m) add(m[1].trim(),m[2].trim());
+  }
+  return out;
+}
+function detectedIdentityValues(slot,field) {
+  if (field==='representative') return distinctValues(field,detectedPeople(slot).map(x=>x.name));
+  if (field!=='company_name') return [];
+  return distinctValues(field,linesOf(slot).filter(v=>orgName.test(v) && !/(?:電話|FAX|〒|住所|所在地|代表取締役|[0-9０-９]{3}|を運営|の皆様|よりお知らせ|について)/i.test(v)));
+}
+function missingTargetValues(slot,field) {
+  const values=['company_name','representative'].includes(field)?detectedIdentityValues(slot,field):detectedContactValues(slot,field);
+  if (values.length<2) return [];
   const targets=(Array.isArray(slot.field_targets)?slot.field_targets:[]).filter(t=>t?.field===field);
-  return values.some(value=>!targets.some(t=>compareField(field,t.printed_value,value)==='verified'));
+  return values.filter(value=>!targets.some(t=>compareField(field,t.printed_value,value)==='verified'));
+}
+function missingContactTargets(slot,field) {
+  return ['phone','fax','url'].includes(field) && missingTargetValues(slot,field).length>0;
+}
+function missingIdentityTargets(slot,field) {
+  return ['company_name','representative'].includes(field) && missingTargetValues(slot,field).length>0;
+}
+function missingTitleTargets(slot) {
+  const people=detectedPeople(slot);
+  if (distinctValues('representative',people.map(p=>p.name)).length<2) return [];
+  const targets=(Array.isArray(slot.field_targets)?slot.field_targets:[]).filter(t=>t?.field==='title');
+  return people.filter(p=>!targets.some(t=>typeof t.label==='string' &&
+    compareField('representative',t.label,p.name)==='verified' && compareField('title',t.printed_value,p.role)==='verified'));
+}
+function unscopedMultiTarget(slot,field,targetId) {
+  if (targetId) return false;
+  return missingContactTargets(slot,field) || missingIdentityTargets(slot,field) ||
+    (field==='title' && missingTitleTargets(slot).length>0) ||
+    (field!=='company_name' && detectedIdentityValues(slot,'company_name').length>1);
+}
+// A building floor with an explicit suffix has an unambiguous numeric value.
+function buildingTail(value) {
+  return japaneseSpacing(normalizeLatin(value.trim())).replace(/([0-9〇○零一二三四五六七八九十百千]+)[ 　]*(?:階|[FＦ])$/u,
+    (all,num)=>{const n=addressNumber(num);return n===null?all:n+'階';});
 }
 function compareField(field, printed, official) {
   if (!nonempty(printed) || !nonempty(official)) return 'unverifiable';
@@ -190,9 +264,10 @@ function compareField(field, printed, official) {
   }
   if (a === b) return 'verified';
   if (['company_name','representative','title'].includes(field) && japaneseSpacing(a)===japaneseSpacing(b)) return 'verified';
+  if (field==='company_name' && japaneseSpacing(normalizeLatin(a))===japaneseSpacing(normalizeLatin(b))) return 'verified';
   if (field === 'address') {
     const x = addressParts(a), y = addressParts(b);
-    if (x && y && sameAddressPrefix(x.prefix,y.prefix) && x.tail === y.tail &&
+    if (x && y && sameAddressPrefix(x.prefix,y.prefix) && buildingTail(x.tail) === buildingTail(y.tail) &&
         x.numbers.length === y.numbers.length &&
         x.numbers.every((n,i) => n === y.numbers[i] && (!x.units[i] || !y.units[i] || x.units[i] === y.units[i]))) return 'verified';
   }
@@ -207,7 +282,7 @@ function explainComparison(field, printed, official) {
   else if (status === 'discrepancy') reason = '許容した書式差を除いても文字が異なります。異体字や略称は要確認です';
   else if (printed === official) reason = '原稿値と公式値が完全一致しました';
   else reason = field === 'url' ? 'URLのホスト・パス・クエリ・フラグメントが一致しました（省略された方式は判定外）' : (field === 'phone' || field === 'fax') ? '漢数字・全角数字と区切り記号を正規化すると一致しました' :
-    field === 'address' ? '町名・建物名を保持し、明確な住所数字・区切り記号・都道府県の省略を正規化すると一致しました' : '前後の空白・和文内の空白と全角数字を正規化すると一致しました';
+    field === 'address' ? '町名・建物名・階数を保持し、明確な住所数字・階表記・区切り記号・都道府県の省略を正規化すると一致しました' : '前後の空白・和文内の空白、全角数字（企業名では英字の全半角も）を正規化すると一致しました';
   return {status, reason};
 }
 
@@ -272,8 +347,14 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
       keys.push(key);
     }
     keysBySlot.set(slot.slot_id,keys);
-    for (const field of ['phone',...SUPPLEMENTAL_FIELDS]) if (missingContactTargets(slot,field))
-      errors.push({code:'multiple_contact_targets_missing',slot_id:slot.slot_id,field});
+    for (const field of ['phone',...SUPPLEMENTAL_FIELDS,'company_name','representative']) {
+      const missing=missingTargetValues(slot,field);
+      if (missing.length) errors.push({code:['company_name','representative'].includes(field)?'multiple_identity_targets_missing':'multiple_contact_targets_missing',
+        slot_id:slot.slot_id,field,missing_count:missing.length,candidates:missing});
+    }
+    const titles=missingTitleTargets(slot);
+    if (titles.length) errors.push({code:'multiple_identity_targets_missing',slot_id:slot.slot_id,field:'title',missing_count:titles.length,
+      candidates:titles.map(p=>p.role+' '+p.name)});
   }
   for (const check of checks) {
     const key = checkKey(check || {});
@@ -293,6 +374,8 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
         const expected = comparison.status;
         if (expected !== check.status) errors.push({ code: 'comparison_conflict', key, expected });
       }
+      if (unscopedMultiTarget(slots.get(check.slot_id) || {},check.field,check.target_id))
+        errors.push({code:'multiple_target_unscoped_check',key});
       const sources = Array.isArray(check.sources) ? check.sources : [];
       const time = resolvePublication(check,reviewedAt,publicationDate,currentSource);
       if (!time.ok) errors.push({code:time.code,key});
@@ -333,7 +416,7 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
       const distinct = new Set(logs.filter(x => nonempty(x?.query) && validDate(x.checked_at) && nonempty(x.outcome)).map(x => x.query.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()));
       if (distinct.size < 2) errors.push({ code: 'insufficient_search_log', key });
     }
-    if (observedFields(slots.get(check.slot_id) || {}).includes(check.field) && check.status === 'not_applicable') errors.push({code:'printed_contact_not_applicable', key});
+    if (observedFields(slots.get(check.slot_id) || {}).includes(check.field) && check.status === 'not_applicable') errors.push({code:['phone','fax','url'].includes(check.field)?'printed_contact_not_applicable':'printed_identity_not_applicable', key});
     if (target?.target_id && check.status === 'not_applicable') errors.push({code:'declared_target_not_applicable',key});
     if (check.status === 'not_applicable' && !(typeof check.reason === 'string' && check.reason.trim())) {
       errors.push({ code: 'missing_not_applicable_reason', key });
@@ -348,7 +431,8 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
   // Metrics describe documented evidence, never prove the web search actually
   // happened. A search attempt is not a valid paired-value comparison.
   const invalidKeys = new Set(errors.map(e=>e.key).filter(Boolean));
-  const invalidSlots = new Set(errors.map(e=>e.slot_id).filter(Boolean));
+  const incompleteSlots = new Set(errors.map(e=>e.slot_id).filter(Boolean));
+  const invalidSlots = new Set(errors.filter(e=>e.slot_id && !['multiple_identity_targets_missing','multiple_contact_targets_missing'].includes(e.code)).map(e=>e.slot_id));
   const coverage = {slots:ids.size, documented_search_slots:0, fully_compared_slots:0,
     partially_compared_slots:0, documented_unresolved_slots:0, no_documented_search_slots:0,
     expected_fields:expected.size, compared_fields:0, not_applicable_fields:0, unconfirmed_fields:0};
@@ -373,12 +457,16 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
     coverage.compared_fields += compared;
     coverage.not_applicable_fields += skipped;
     if (documented) coverage.documented_search_slots++;
-    if (compared && compared+skipped===entries.length) coverage.fully_compared_slots++;
+    if (compared && compared+skipped===entries.length && !incompleteSlots.has(id)) coverage.fully_compared_slots++;
     else if (compared) coverage.partially_compared_slots++;
     else if (documented) coverage.documented_unresolved_slots++;
     else coverage.no_documented_search_slots++;
   }
   coverage.unconfirmed_fields=coverage.expected_fields-coverage.compared_fields-coverage.not_applicable_fields;
+  const missingTargets=errors.filter(e=>['multiple_identity_targets_missing','multiple_contact_targets_missing'].includes(e.code));
+  if (missingTargets.length) {
+    coverage.undeclared_target_candidates=missingTargets.reduce((n,e)=>n+e.missing_count,0);
+  }
   return { status: complete ? 'complete' : 'incomplete', complete, slot_count: manifest.length, check_count: seen.size, errors, pending, unresolved, comparisons, coverage, manifest_independently_verified: false };
 }
 function attachCoverageAudit(report) {
@@ -420,4 +508,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets };
