@@ -3,6 +3,28 @@ import re
 import fitz
 
 
+def frame_rectangles(path):
+    """Return one boundary for a genuine compound, hollow vector rectangle.
+
+    DTP software often prints a rule as a filled compound path composed of
+    two nearly identical rectangles. Opposite winding (or even-odd filling)
+    makes the inner rectangle a hole, not another advertisement. We preserve
+    all unrelated rectangles and never infer that a hollow rectangle is an ad.
+    """
+    items = path.get('items', [])
+    rectangles = [item for item in items if item[0] == 're']
+    if (len(items) == len(rectangles) == 2 and 'f' in path.get('type', '')
+            and path.get('fill') is not None and path.get('fill_opacity', 1) > 0):
+        outer, inner = sorted(rectangles, key=lambda item: item[1].get_area(), reverse=True)
+        a, b = outer[1], inner[1]
+        insets = [b.x0-a.x0,b.y0-a.y0,a.x1-b.x1,a.y1-b.y1]
+        hole = path.get('even_odd') or (len(outer)>2 and len(inner)>2 and outer[2]*inner[2]<0)
+        if (hole and min(a.width,a.height) >= 24 and min(insets) >= .1
+                and max(insets) <= 3 and max(insets)-min(insets) <= .4):
+            return [(a,'compound_frame')]
+    return [(item[1],'frame') for item in rectangles]
+
+
 def proposals(page, boxes):
     import cv2
     import numpy as np

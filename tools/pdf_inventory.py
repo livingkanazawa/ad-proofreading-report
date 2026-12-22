@@ -17,12 +17,12 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .layout import names, proposals, trade_names
+    from .layout import names, proposals, trade_names, frame_rectangles
     from .native_text import reconstruct_native_lines
 else:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from layout import names, proposals, trade_names
+    from layout import names, proposals, trade_names, frame_rectangles
     from native_text import reconstruct_native_lines
 
 
@@ -127,15 +127,14 @@ def regions(page, number, ocr):
 
     def add(rect, kind):
         rect = fitz.Rect(rect) & bounds
-        if rect.is_empty or (kind == "frame" and min(rect.width, rect.height) < 24):
+        if rect.is_empty or (kind in ("frame", "compound_frame") and min(rect.width, rect.height) < 24):
             return
         key = tuple(round(x, 2) for x in rect)
         boxes.setdefault(key, set()).add(kind)
 
     for path in page.get_drawings():
-        for item in path["items"]:
-            if item[0] == "re":
-                add(item[1], "frame")
+        for rect, kind in frame_rectangles(path):
+            add(rect, kind)
     for image in page.get_image_info():
         add(image["bbox"], "image")
     boxes, warnings = proposals(page, boxes)
