@@ -11,7 +11,7 @@ if __package__:
 else:
     from evaluate import match, edits, compact
 
-FIELDS = ('company_name', 'representative', 'title', 'address', 'phone')
+FIELDS = ('company_name', 'representative', 'title', 'address', 'phone', 'fax', 'url')
 SCHEMA = Path(__file__).resolve().parents[1]/'v4'/'ground-truth.schema.json'
 
 

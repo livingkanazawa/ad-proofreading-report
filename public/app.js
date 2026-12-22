@@ -47,25 +47,31 @@ function renderReport(report, filename) {
       set('audit-v4-detail',`登録枠：${Number(a.slot_count)||0}、照合記録：${Number(a.check_count)||0}。原稿全枠の抽出網羅性は未検証です。`);
     }
     const list=$('audit-v4-pending'); list.replaceChildren();
+    if (a?.coverage) {
+      const c=a.coverage;
+      list.append(element('p','','調査記録あり：'+c.documented_search_slots+'/'+c.slots+'枠（検索記録・出典の申告を集計）'));
+      list.append(element('p','','照合項目：'+c.compared_fields+'/'+c.expected_fields+'件、対象外：'+c.not_applicable_fields+'件、未確定：'+c.unconfirmed_fields+'件'));
+      list.append(element('p','','全項目照合：'+c.fully_compared_slots+'枠、部分照合：'+c.partially_compared_slots+'枠、調査記録あり・照合なし：'+c.documented_unresolved_slots+'枠、調査記録なし：'+c.no_documented_search_slots+'枠。PDF全枠の確認数ではありません。'));
+    }
     if (a?.pages && Array.isArray(a.pages.missing) && Array.isArray(a.pages.review)) {
       const p = a.pages;
       list.append(element('p','',`台帳に枠のあるページ：${p.represented}/${p.expected}。枠なし：${p.missing.join('、') || 'なし'}。抽出要確認：${p.review.join('、') || 'なし'}。`));
     }
     const labels = {comparison_conflict:'原稿値と公式値が判定と矛盾', verified:'一致', discrepancy:'相違', not_applicable:'対象外', missing_check:'未調査（記録なし）', not_started:'未調査', searching:'調査中', blocked:'調査中断',
       insufficient_evidence:'根拠不足', missing_evidence:'根拠不足', unverifiable:'照合不能', not_found:'調査済み・情報未発見',
-      insufficient_search_log:'検索記録不足', missing_advertiser:'広告主名未入力'};
+      insufficient_search_log:'検索記録不足', missing_advertiser:'広告主名未入力',printed_contact_not_applicable:'印字された連絡先を対象外にできません',fax_context_missing:'FAXと電話の区別が未確認',multiple_contact_targets_missing:'複数の連絡先の個別台帳が不足',printed_value_not_found:'印字値の根拠不足',official_claim_missing:'公式値の記録不足',source_date_outside_window:'出典の確認日時要再確認'};
     const problems=[...(Array.isArray(a?.unresolved)?a.unresolved:[]),...(Array.isArray(a?.pending)?a.pending:[]),...(Array.isArray(a?.errors)?a.errors:[])];
     if(problems.length){const ul=element('ul'); problems.slice(0,25).forEach(p=>ul.append(element('li','',`${p.key||p.slot_id||''}：${labels[p.status]||labels[p.code]||p.code||'未完了'}`))); if(problems.length>25)ul.append(element('li','',`ほか${problems.length-25}件`));list.append(ul);}
     if (report.checks.length) {
       const details = element('details');
       details.append(element('summary', '', '項目別の照合結果と根拠'));
-      const fields = {company_name:'企業名',representative:'代表者',title:'役職',address:'住所',phone:'電話番号'};
+      const fields = {company_name:'企業名',representative:'代表者',title:'役職',address:'住所',phone:'電話番号',fax:'FAX番号',url:'URL'};
       for (const check of report.checks) {
         if (!check) continue;
         const row = element('div');
         row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}${check.target_label ? "（"+check.target_label+"）" : ""}　${labels[check.status] || check.status}`));
         if (check.reason) row.append(element('p','',check.reason));
-        if (check.field === 'company_name' && Array.isArray(check.search_log)) {
+        if (Array.isArray(check.search_log)) {
           for (const log of check.search_log) {
             if (log) row.append(element('p','',`調査記録　${log.checked_at}　${log.query}　${log.outcome}`));
           }

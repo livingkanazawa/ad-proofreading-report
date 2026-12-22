@@ -108,3 +108,22 @@ test('one advertisement can flag a branch address without flagging the head offi
   data.facts.at(-1).target_id='unknown';
   assert.throws(()=>proofread(data),/unknown_target/);
 });
+
+test('FAX and printed URL get distinct checks and telephone evidence cannot verify FAX', () => {
+  const data=structuredClone(fixture);
+  const s=data.slots[0];
+  s.original_text+='\n電話 076-111-2222\nFAX 076-111-2223\nhttps://example.invalid/Event';
+  const {report:before}=proofread(data);
+  assert.ok(before.audit_v4.pending.some(x=>x.key==='A:fax'));
+  assert.ok(before.audit_v4.pending.some(x=>x.key==='A:url'));
+  const source=claim=>[{url:'https://example.invalid/contact',checked_at:data.reviewedAt,claim}];
+  data.facts.push({slot_id:'A',field:'fax',printed_value:'076-111-2223',official_value:'076-111-2224',sources:source('電話 076-111-2224')});
+  data.facts.push({slot_id:'A',field:'url',printed_value:'https://example.invalid/Event',official_value:'https://example.invalid/event',sources:source('https://example.invalid/event')});
+  let result=proofread(data).report;
+  assert.equal(result.verificationChecks.find(x=>x.field==='fax').status,'insufficient_evidence');
+  assert.equal(result.verificationChecks.find(x=>x.field==='url').status,'discrepancy');
+  data.facts.at(-2).sources=source('FAX 076-111-2224');
+  result=proofread(data).report;
+  assert.equal(result.verificationChecks.find(x=>x.field==='fax').status,'discrepancy');
+  assert.ok(result.items.some(x=>x.category==='fax'));
+});

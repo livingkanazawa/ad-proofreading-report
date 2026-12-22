@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { FIELDS, explainComparison, attachCoverageAudit, validSource, validDate, checkKey, fieldTargets } = require('./coverage-audit');
+const { ALL_FIELDS, fieldsForSlot, observedFields, missingContactTargets, faxValueIn, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
 
 const text = z.string().max(2048);
 const required = z.string().trim().min(1).max(2048);
@@ -11,7 +11,7 @@ const evidence = {
   sources: z.array(source).max(8).default([]),
   verification_confidence: probability.nullable().default(null)
 };
-const target = z.object({field:z.enum(FIELDS),target_id:id,label:required,printed_value:required}).strict();
+const target = z.object({field:z.enum(ALL_FIELDS),target_id:id,label:required,printed_value:required}).strict();
 const slot = z.object({
   slot_id: id, page: z.number().int().positive(),
   bbox: z.array(z.number().finite().nonnegative()).length(4),
@@ -22,7 +22,7 @@ const slot = z.object({
   field_targets: z.array(target).min(1).max(40).optional()
 }).strict();
 const fact = z.object({
-  slot_id: id, field: z.enum(FIELDS), target_id:id.optional(), printed_value: text.optional(), official_value: text.optional(),
+  slot_id: id, field: z.enum(ALL_FIELDS), target_id:id.optional(), printed_value: text.optional(), official_value: text.optional(),
   unavailable: z.enum(['not_found','unverifiable','not_started','not_applicable']).optional(),
   reason: text.optional(), ...evidence,
   search_log: z.array(z.object({ query: required, checked_at: required, outcome: required })).max(10).optional()
@@ -37,14 +37,6 @@ const input = {
   facts: z.array(fact).max(1000).default([]), edits: z.array(edit).max(500).default([])
 };
 
-// Relative to the review timestamp so frozen predictions are reproducible.
-function currentSource(source, reviewedAt) {
-  const dateOnly = source.checked_at.length === 10 || reviewedAt.length === 10;
-  const instant = v => Date.parse(dateOnly ? v.slice(0,10) : v);
-  const age = instant(reviewedAt) - instant(source.checked_at);
-  return age >= 0 && age <= 30 * 86400000;
-}
-
 function proofread(raw) {
   if (Buffer.byteLength(JSON.stringify(raw)) > 512 * 1024) throw Error('payload_limit');
   const data = z.object(input).strict().parse(raw);
@@ -56,7 +48,7 @@ function proofread(raw) {
     if (s.page > data.page_count || slots.has(s.slot_id) || x >= r || y >= b) throw Error('invalid_slot');
     if (s.review === 'approved' && !s.advertiser.trim()) throw Error('missing_identity');
     slots.set(s.slot_id, s);
-    const targets = fieldTargets(s, FIELDS);
+    const targets = fieldTargets(s, fieldsForSlot(s));
     if (!targets) throw Error('invalid_field_targets');
     for (const t of targets) expected.set(checkKey({...t,slot_id:s.slot_id}),t);
     if (s.review === 'candidate' || (s.review === 'approved' &&
@@ -88,14 +80,19 @@ function proofread(raw) {
     });
   }
   for (const s of manifest) {
-    for (const target of fieldTargets(s, FIELDS)) {
+    for (const target of fieldTargets(s, fieldsForSlot(s))) {
       const {field,target_id,label} = target;
       const check = { slot_id: s.slot_id, field, ...(target_id ? {target_id,target_label:label} : {}), status: 'not_started' };
       const f = facts.get(checkKey(check));
       if (f) {
         const { unavailable, ...record } = f;
         Object.assign(check, record);
-        if (target_id && unavailable === 'not_applicable') {
+        if (missingContactTargets(s,field)) {
+          check.status = 'insufficient_evidence';
+          check.reason = '同一枠内の複数連絡先を field_targets で別々に列挙してください';
+          reviewRequired.push(s.slot_id);
+        }
+        else if ((target_id || observedFields(s).includes(field)) && unavailable === 'not_applicable') {
           check.status = 'insufficient_evidence';
           check.reason = '原稿に記載された照合対象を対象外にはできません';
           reviewRequired.push(s.slot_id);
@@ -117,6 +114,12 @@ function proofread(raw) {
                  !s.original_text.includes(f.printed_value.trim())) {
           check.status = 'insufficient_evidence';
           check.reason = '原稿転記に照合対象の印字値が見つかりません。PDF画像と転記内容を再確認してください';
+          reviewRequired.push(s.slot_id);
+        }
+        else if (field === 'fax' && (!faxValueIn(s.original_text,f.printed_value) ||
+                 !f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) {
+          check.status = 'insufficient_evidence';
+          check.reason = 'FAXとして記載された原稿値・公式値を確認できません（電話番号と区別してください）';
           reviewRequired.push(s.slot_id);
         }
         else if (target_id && (f.printed_value !== target.printed_value || !f.sources.some(src => src.claim.includes(label) && src.claim.includes(f.official_value)))) {

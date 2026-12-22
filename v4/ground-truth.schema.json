@@ -18,7 +18,7 @@
         "errors":{"type":"array","items":{
           "type":"object","additionalProperties":false,"required":["field","original","suggestion"],
           "properties":{
-            "field":{"enum":["company_name","representative","title","address","phone","typo","omission"]},
+            "field":{"enum":["company_name","representative","title","address","phone","fax","url","typo","omission"]},
             "original":{"type":"string"},"suggestion":{"type":"string","pattern":"\\S"}
           }
         }}

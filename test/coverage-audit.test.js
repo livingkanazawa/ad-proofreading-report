@@ -150,3 +150,83 @@ test('declared multiple offices are independently audited, including missing and
   assert.ok(!auditCoverage(entries,[check,{...branch,target_id:undefined}]).complete);
   assert.ok(auditCoverage(entries,[check,{...branch,status:'not_applicable',reason:'対象外'}]).errors.some(x=>x.code==='declared_target_not_applicable'));
 });
+
+test('printed FAX and URL cannot disappear from the audit or be declared not applicable', () => {
+  const s={slot_id:'A',advertiser:'見本',applicable_fields:['phone'],
+    original_text:'電話 076-111-2222\nＦＡＸ 076-111-2223\nhttps://www.example.invalid/Event'};
+  const phone={slot_id:'A',field:'phone',status:'verified',printed_value:'076-111-2222',official_value:'076-111-2222',sources:[{...evidence,claim:'電話 076-111-2222'}]};
+  const r=auditCoverage([s],[phone]);
+  assert.deepEqual(r.pending.map(x=>x.key),['A:fax','A:url']);
+  assert.equal(r.coverage.partially_compared_slots,1);
+  assert.equal(r.coverage.compared_fields,1);
+  const omitted={slot_id:'A',field:'fax',status:'not_applicable',reason:'対象外'};
+  assert.ok(auditCoverage([s],[phone,omitted]).errors.some(x=>x.code==='printed_contact_not_applicable'));
+  const wrong={...phone,field:'fax'};
+  assert.ok(auditCoverage([s],[phone,wrong]).errors.some(x=>x.code==='fax_context_missing'));
+  const fax={...phone,field:'fax',status:'discrepancy',printed_value:'076-111-2223',sources:[{...evidence,claim:'FAX 076-111-2222'}]};
+  const url={...phone,field:'url',printed_value:'https://www.example.invalid/Event',official_value:'https://www.example.invalid/Event',sources:[{...evidence,claim:'https://www.example.invalid/Event'}]};
+  const complete=auditCoverage([s],[phone,fax,url]);
+  assert.equal(complete.complete,true);
+  assert.equal(complete.coverage.fully_compared_slots,1);
+});
+
+test('FAX numbers and website paths preserve genuine one-character differences', () => {
+  const {compareField,faxValueIn}=require('../v4/coverage-audit');
+  assert.equal(compareField('fax','ＦＡＸ（〇七六）一二三－四五六七','076-123-4567'),'verified');
+  assert.equal(compareField('fax','〇七六－一二三－四五六八','076-123-4567'),'discrepancy');
+  assert.equal(compareField('phone','FAX 076-123-4567','076-123-4567'),'unverifiable');
+  assert.equal(faxValueIn('電話 076-123-4567／FAX 076-123-4568','076-123-4567'),false);
+  assert.equal(faxValueIn('電話 076-123-4567／FAX 076-123-4568','076-123-4568'),true);
+  assert.equal(compareField('url','www.example.invalid/Event','https://www.EXAMPLE.invalid/Event'),'verified');
+  assert.equal(compareField('url','https://example.invalid/Event','https://example.invalid/event'),'discrepancy');
+  assert.equal(compareField('url','https://example.invalid/?a=1','https://example.invalid/?a=2'),'discrepancy');
+  assert.equal(compareField('url','https://example.invalid','https://example.invalid/'),'verified');
+  assert.equal(compareField('url','http://example.invalid','https://example.invalid'),'discrepancy');
+  assert.equal(compareField('url','https://example.invalid/../a','https://example.invalid/a'),'unverifiable');
+});
+
+test('coverage rates distinguish actual paired comparisons, documented unresolved searches and missing records', () => {
+  const manifest=['A','B','C','D'].map(slot_id=>({slot_id,advertiser:'見本',applicable_fields:['company_name','phone']}));
+  const match=id=>({slot_id:id,field:'company_name',status:'verified',printed_value:'見本',official_value:'見本',sources:[{...evidence,claim:'見本'}]});
+  const checks=[match('A'),{slot_id:'A',field:'phone',status:'not_applicable',reason:'電話印字なし'},match('B'),
+    {slot_id:'C',field:'company_name',status:'not_found',search_log:['会社概要','法人名簿'].map(query=>({query,checked_at:'2026-12-17',outcome:'情報なし'}))}];
+  assert.deepEqual(auditCoverage(manifest,checks).coverage,{
+    slots:4,documented_search_slots:3,fully_compared_slots:1,partially_compared_slots:1,
+    documented_unresolved_slots:1,no_documented_search_slots:1,expected_fields:8,
+    compared_fields:2,not_applicable_fields:1,unconfirmed_fields:5
+  });
+  // Old source-only records remain readable but cannot inflate paired comparison rates.
+  const stale=match('D');delete stale.printed_value;delete stale.official_value;
+  assert.equal(auditCoverage(manifest,[...checks,stale]).coverage.compared_fields,2);
+});
+
+test('saving a modern report rechecks source freshness and printed/official values', () => {
+  const s={slot_id:'A',advertiser:'見本',original_text:'見本',applicable_fields:['company_name']};
+  const c={slot_id:'A',field:'company_name',status:'verified',printed_value:'見本',official_value:'見本',sources:[{...evidence,claim:'見本'}]};
+  assert.ok(auditCoverage([s],[c],'2026-12-22').complete);
+  for(const [change,code] of [
+    [{printed_value:'別会社',official_value:'別会社'},'printed_value_not_found'],
+    [{sources:[{...evidence,claim:'無関係'}]},'official_claim_missing'],
+    [{sources:[{...evidence,claim:'見本',checked_at:'2026-10-01'}]},'source_date_outside_window']
+  ]) {
+    const result=auditCoverage([s],[{...c,...change}],'2026-12-22');
+    assert.ok(result.errors.some(x=>x.code===code));
+    assert.equal(result.coverage.compared_fields,0);
+  }
+});
+
+test('multiple distinct visible contacts cannot be certified using just one value', () => {
+  const s={slot_id:'A',advertiser:'見本',applicable_fields:['fax','url'],
+    original_text:'本社 FAX 076-111-2223\n支店 FAX 076-111-2224\n公式 https://example.invalid/\n応募 https://example.invalid/apply'};
+  let result=auditCoverage([s],[]);
+  assert.deepEqual(result.errors.filter(e=>e.code==='multiple_contact_targets_missing').map(e=>e.field),['fax','url']);
+  s.field_targets=[
+    {field:'fax',target_id:'head',label:'本社',printed_value:'076-111-2223'},
+    {field:'fax',target_id:'branch',label:'支店',printed_value:'076-111-2224'},
+    {field:'url',target_id:'official',label:'公式',printed_value:'https://example.invalid/'},
+    {field:'url',target_id:'apply',label:'応募',printed_value:'https://example.invalid/apply'}
+  ];
+  result=auditCoverage([s],[]);
+  assert.ok(!result.errors.some(e=>e.code==='multiple_contact_targets_missing'));
+  assert.equal(result.pending.length,4);
+});
