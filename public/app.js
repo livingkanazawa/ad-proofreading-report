@@ -12,6 +12,7 @@ function normalizeReport(raw) {
     projectName: textValue(pick(raw,['projectName','project_name','案件名'],'名称未設定')),
     originalFilename: textValue(pick(raw,['originalFilename','original_filename','元原稿ファイル名'],'未設定')),
     reviewedAt: textValue(pick(raw,['reviewedAt','reviewed_at','校閲日時'],'未設定')),
+    publicationDate: textValue(raw.publication_date || ''),
     summary: textValue(pick(raw,['summary','サマリー'],'記載なし')),
     passed: pick(raw,['passedItems','passed_items','問題なかった主な項目'],[]),
     verdict: textValue(pick(raw,['finalVerdict','final_verdict','最終判定'],'記載なし')),
@@ -47,6 +48,7 @@ function renderReport(report, filename) {
       set('audit-v4-detail',`登録枠：${Number(a.slot_count)||0}、照合記録：${Number(a.check_count)||0}。原稿全枠の抽出網羅性は未検証です。`);
     }
     const list=$('audit-v4-pending'); list.replaceChildren();
+    if (report.publicationDate) list.append(element('p','','掲載予定日：'+report.publicationDate+'（確認済みの公表情報に基づく。将来の変更は保証しません）'));
     if (a?.coverage) {
       const c=a.coverage;
       list.append(element('p','','調査記録あり：'+c.documented_search_slots+'/'+c.slots+'枠（検索記録・出典の申告を集計）'));
@@ -59,7 +61,7 @@ function renderReport(report, filename) {
     }
     const labels = {comparison_conflict:'原稿値と公式値が判定と矛盾', verified:'一致', discrepancy:'相違', not_applicable:'対象外', missing_check:'未調査（記録なし）', not_started:'未調査', searching:'調査中', blocked:'調査中断',
       insufficient_evidence:'根拠不足', missing_evidence:'根拠不足', unverifiable:'照合不能', not_found:'調査済み・情報未発見',
-      insufficient_search_log:'検索記録不足', missing_advertiser:'広告主名未入力',printed_contact_not_applicable:'印字された連絡先を対象外にできません',fax_context_missing:'FAXと電話の区別が未確認',multiple_contact_targets_missing:'複数の連絡先の個別台帳が不足',printed_value_not_found:'印字値の根拠不足',official_claim_missing:'公式値の記録不足',source_date_outside_window:'出典の確認日時要再確認'};
+      insufficient_search_log:'検索記録不足', missing_advertiser:'広告主名未入力',printed_contact_not_applicable:'印字された連絡先を対象外にできません',fax_context_missing:'FAXと電話の区別が未確認',multiple_contact_targets_missing:'複数の連絡先の個別台帳が不足',printed_value_not_found:'印字値の根拠不足',official_claim_missing:'公式値の記録不足',source_date_outside_window:'出典の確認日時要再確認',publication_date_unconfirmed:'掲載予定日時点の情報未確認',invalid_publication_date:'掲載予定日不正',invalid_timeline:'時系列記録不備',timeline_conflict:'公表情報の時系列矛盾',timeline_evidence_missing:'発効日の根拠不足',timeline_no_active_value:'掲載予定日に有効な値が未確認',timeline_selection_mismatch:'選択された掲載時点の公式値が根拠と不一致'};
     const problems=[...(Array.isArray(a?.unresolved)?a.unresolved:[]),...(Array.isArray(a?.pending)?a.pending:[]),...(Array.isArray(a?.errors)?a.errors:[])];
     if(problems.length){const ul=element('ul'); problems.slice(0,25).forEach(p=>ul.append(element('li','',`${p.key||p.slot_id||''}：${labels[p.status]||labels[p.code]||p.code||'未完了'}`))); if(problems.length>25)ul.append(element('li','',`ほか${problems.length-25}件`));list.append(ul);}
     if (report.checks.length) {
@@ -70,17 +72,35 @@ function renderReport(report, filename) {
         if (!check) continue;
         const row = element('div');
         row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}${check.target_label ? "（"+check.target_label+"）" : ""}　${labels[check.status] || check.status}`));
+        if (check.time_basis) {
+          const basis={current_snapshot:'校閲日現在',official_timeline:'公表済み変更の時系列',no_announced_change:'追加調査で公表済み変更なし（申告）'};
+          row.append(element('p','',`照合基準：${check.comparison_date || ''}　${basis[check.time_basis] || check.time_basis}${check.effective_from ? '　発効日 '+check.effective_from : ''}`));
+        }
         if (check.reason) row.append(element('p','',check.reason));
         if (Array.isArray(check.search_log)) {
           for (const log of check.search_log) {
             if (log) row.append(element('p','',`調査記録　${log.checked_at}　${log.query}　${log.outcome}`));
           }
         }
+        for (const log of Array.isArray(check.publication_search_log)?check.publication_search_log:[]) {
+          if (log) row.append(element('p','',`掲載時点調査　${log.checked_at}　${log.query}　${log.outcome}　${log.url}`));
+        }
         if (check.printed_value || check.official_value) {
           row.append(element('p','',`原稿「${check.printed_value || ''}」／公式「${check.official_value || ''}」`));
         }
         for (const source of Array.isArray(check.sources) ? check.sources : []) {
           if (source) row.append(element('p','',`${source.checked_at}　${source.claim}　${source.url}`));
+        }
+        if (Array.isArray(check.official_timeline)) {
+          const timeline=element('details');
+          timeline.append(element('summary','','公表情報の時系列'));
+          for (const entry of check.official_timeline) {
+            if (!entry) continue;
+            timeline.append(element('p','',`${entry.effective_from || '現時点情報（発効日不明）'}　${entry.value || ''}${entry.announced_on ? '　公表日 '+entry.announced_on : ''}`));
+            for (const source of Array.isArray(entry.sources)?entry.sources:[])
+              if (source) timeline.append(element('p','',`${source.checked_at}　${source.claim}　${source.url}`));
+          }
+          row.append(timeline);
         }
         details.append(row);
       }

@@ -127,3 +127,39 @@ test('FAX and printed URL get distinct checks and telephone evidence cannot veri
   assert.equal(result.verificationChecks.find(x=>x.field==='fax').status,'discrepancy');
   assert.ok(result.items.some(x=>x.category==='fax'));
 });
+
+test('publication date controls representative and title findings, including a future appointment',()=>{
+  const date='2026-12-22T14:00:00+09:00';
+  const evidence=claim=>[{url:'https://example.invalid/news',checked_at:date,claim}];
+  const slots=[{slot_id:'A',page:1,bbox:[10,10,120,120],advertiser:'見本社',review:'approved',extraction_confidence:1,
+    original_text:'見本社 代表取締役社長 青木一郎'}];
+  const facts=[
+    {slot_id:'A',field:'representative',printed_value:'青木一郎',official_timeline:[
+      {effective_from:null,value:'青木一郎',sources:evidence('代表取締役社長 青木一郎')},
+      {effective_from:'2027-01-01',value:'青木二郎',sources:evidence('令和9年1月1日付 代表取締役会長 青木二郎')}]},
+    {slot_id:'A',field:'title',printed_value:'代表取締役社長',official_timeline:[
+      {effective_from:null,value:'代表取締役社長',sources:evidence('代表取締役社長 青木一郎')},
+      {effective_from:'2027-01-01',value:'代表取締役会長',sources:evidence('令和9年1月1日付 代表取締役会長 青木二郎')}]}
+  ];
+  const data={document_id:'synthetic-publication',page_count:1,reviewedAt:date,slots,facts};
+  const before=proofread({...data,publication_date:'2026-12-31'}).report;
+  assert.equal(before.items.length,0);
+  const result=proofread({...data,publication_date:'2027-01-01'}).report;
+  assert.deepEqual(result.items.map(i=>i.category),['representative','title']);
+  assert.equal(result.publication_date,'2027-01-01');
+  assert.ok(result.items.every(i=>i.reason.includes('発効日 2027-01-01')));
+  assert.equal(result.audit_v4.coverage.compared_fields,2);
+  assert.ok(!result.audit_v4.errors.length);
+  const {attachCoverageAudit}=require('../v4/coverage-audit');
+  assert.deepEqual(attachCoverageAudit(result),result);
+  const bad=structuredClone(data);
+  bad.facts[0].official_timeline[1].sources=evidence('令和9年1月10日付 青木二郎');
+  assert.equal(proofread({...bad,publication_date:'2027-01-01'}).report.verificationChecks[1].status,'insufficient_evidence');
+  const snapshot={slot_id:'A',field:'representative',printed_value:'青木一郎',official_value:'青木一郎',sources:evidence('青木一郎')};
+  const noDates=proofread({...data,publication_date:'2027-01-01',facts:[snapshot]}).report;
+  assert.equal(noDates.verificationChecks[1].status,'insufficient_evidence');
+  const tentative=proofread({...data,publication_date:'2027-01-01',facts:[{...snapshot,official_value:'青木二郎',sources:evidence('青木二郎')}] }).report;
+  assert.equal(tentative.verificationChecks[1].status,'insufficient_evidence');
+  assert.equal(tentative.items[0].origin,'current_snapshot');
+  assert.match(tentative.items[0].reason,/掲載予定日時点の情報は未確認/);
+});

@@ -4,6 +4,7 @@
  * The manifest must be independently checked against the PDF. This module
  * cannot prove that every advertisement was extracted.
  */
+const {validDay, japanDay, resolvePublication, sameSources} = require('./publication');
 const FIELDS = ['company_name', 'representative', 'title', 'address', 'phone'];
 const SUPPLEMENTAL_FIELDS = ['fax', 'url'];
 const ALL_FIELDS = [...FIELDS, ...SUPPLEMENTAL_FIELDS];
@@ -30,12 +31,15 @@ function validDate(value) {
   const day = value.slice(0, 10);
   return Number.isFinite(Date.parse(value)) && new Date(day).toISOString().startsWith(day);
 }
-function currentSource(source, reviewedAt) {
-  if (!validSource(source) || !validDate(reviewedAt)) return false;
-  const dateOnly=source.checked_at.length===10 || reviewedAt.length===10;
-  const instant=v=>Date.parse(dateOnly ? v.slice(0,10) : v);
-  const age=instant(reviewedAt)-instant(source.checked_at);
+function currentDate(checkedAt, reviewedAt) {
+  if (!validDate(checkedAt) || !validDate(reviewedAt)) return false;
+  const dateOnly=checkedAt.length===10 || reviewedAt.length===10;
+  const instant=v=>Date.parse(dateOnly ? japanDay(v) : v);
+  const age=instant(reviewedAt)-instant(checkedAt);
   return age>=0 && age<=30*86400000;
+}
+function currentSource(source, reviewedAt) {
+  return validSource(source) && currentDate(source.checked_at,reviewedAt);
 }
 function validSource(source) {
   if (!nonempty(source?.claim) || !validDate(source.checked_at) ||
@@ -188,13 +192,14 @@ function fieldTargets(slot, fields) {
   });
 }
 
-function auditCoverage(manifest, checks, reviewedAt) {
+function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
   if (!Array.isArray(manifest) || !Array.isArray(checks)) {
     return { status: 'incomplete', complete: false, errors: [{ code: 'invalid_input' }], pending: [] };
   }
   const comparisons = [];
   const errors = [], pending = [], unresolved = [], ids = new Set(), seen = new Set(), expected = new Map();
   const records = new Map(), slots = new Map(), keysBySlot = new Map();
+  if (publicationDate!==undefined && (!validDay(publicationDate) || !validDate(reviewedAt))) errors.push({code:'invalid_publication_date'});
   for (const slot of manifest) {
     if (!slot || typeof slot.slot_id !== 'string' || !slot.slot_id.trim() || ids.has(slot.slot_id)) {
       errors.push({ code: 'invalid_or_duplicate_slot', slot_id: slot?.slot_id });
@@ -244,6 +249,14 @@ function auditCoverage(manifest, checks, reviewedAt) {
         if (expected !== check.status) errors.push({ code: 'comparison_conflict', key, expected });
       }
       const sources = Array.isArray(check.sources) ? check.sources : [];
+      const time = resolvePublication(check,reviewedAt,publicationDate,currentSource);
+      if (!time.ok) errors.push({code:time.code,key});
+      else if (time.basis && (check.official_value !== time.official_value || !sameSources(check.sources,time.sources) ||
+          (check.time_basis!==undefined && check.time_basis!==time.basis) ||
+          (check.comparison_date!==undefined && check.comparison_date!==time.day) ||
+          (check.effective_from!==undefined && check.effective_from!==time.effective_from))) {
+        errors.push({code:'timeline_selection_mismatch',key});
+      }
       if (target?.target_id && (check.printed_value !== target.printed_value ||
           !sources.some(src => validSource(src) && src.claim.includes(target.label) && nonempty(check.official_value) && src.claim.includes(check.official_value)))) {
         errors.push({code:'target_evidence_mismatch',key});
@@ -299,7 +312,7 @@ function auditCoverage(manifest, checks, reviewedAt) {
       if (!check) continue;
       const sources = Array.isArray(check.sources) ? check.sources : [];
       const logs = Array.isArray(check.search_log) ? check.search_log : [];
-      const hasSource = sources.some(validSource);
+      const hasSource = sources.some(validSource) || (Array.isArray(check.publication_search_log) && check.publication_search_log.some(l=>validSource({url:l?.url,checked_at:l?.checked_at,claim:l?.outcome}))) || (Array.isArray(check.official_timeline) && check.official_timeline.some(e=>Array.isArray(e?.sources)&&e.sources.some(validSource)));
       if (hasSource || logs.some(x=>nonempty(x?.query) && validDate(x.checked_at) && nonempty(x.outcome))) documented = true;
       if (invalidKeys.has(key) || invalidSlots.has(id)) continue;
       if (check.status === 'not_applicable' && nonempty(check.reason)) skipped++;
@@ -325,7 +338,7 @@ function attachCoverageAudit(report) {
   const manifest = report.advertiserManifest, checks = report.verificationChecks;
   const audit = manifest === undefined && checks === undefined
     ? { status: 'not_provided', complete: false, manifest_independently_verified: false }
-    : auditCoverage(manifest, checks, report.reviewedAt);
+    : auditCoverage(manifest, checks, report.reviewedAt, report.publication_date);
   if (Number.isInteger(report.page_count) && report.page_count > 0 && report.page_count <= 10000) {
     const present = new Set(), flagged = new Set();
     for (const slot of Array.isArray(manifest) ? manifest : []) {
@@ -359,4 +372,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, validSource, validDate, currentSource, phoneDigits, faxValueIn, checkKey, fieldTargets };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, checkKey, fieldTargets };

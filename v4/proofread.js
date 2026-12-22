@@ -2,11 +2,18 @@
 const { z } = require('zod');
 const { ALL_FIELDS, fieldsForSlot, observedFields, missingContactTargets, faxValueIn, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
 
+const {validDay, japanDay, resolvePublication} = require('./publication');
 const text = z.string().max(2048);
 const required = z.string().trim().min(1).max(2048);
 const id = z.string().regex(/^[A-Za-z0-9_-]{1,80}$/);
 const probability = z.number().min(0).max(1);
 const source = z.object({ url: required, checked_at: required, claim: required }).strict();
+const timelineEntry = z.object({value:required,effective_from:required.nullable(),
+  announced_on:required.optional(),sources:z.array(source).min(1).max(8)}).strict();
+const officialTimeline = z.array(timelineEntry).min(1).max(12);
+const publicationSearchLog=z.array(z.object({url:required,checked_at:required,query:required,outcome:required,
+  scope:z.enum(['official_announcements','official_profile_or_offices','other_official_sources']),
+  result:z.enum(['no_announced_change','change_found','unresolved'])}).strict()).min(1).max(10);
 const evidence = {
   sources: z.array(source).max(8).default([]),
   verification_confidence: probability.nullable().default(null)
@@ -25,6 +32,7 @@ const fact = z.object({
   slot_id: id, field: z.enum(ALL_FIELDS), target_id:id.optional(), printed_value: text.optional(), official_value: text.optional(),
   unavailable: z.enum(['not_found','unverifiable','not_started','not_applicable']).optional(),
   reason: text.optional(), ...evidence,
+  official_timeline:officialTimeline.optional(), publication_basis:z.literal('no_announced_change').optional(), publication_search_log:publicationSearchLog.optional(),
   search_log: z.array(z.object({ query: required, checked_at: required, outcome: required })).max(10).optional()
 }).strict();
 const edit = z.object({
@@ -33,7 +41,7 @@ const edit = z.object({
 }).strict();
 const input = {
   page_count: z.number().int().min(1).max(10000).optional(),
-  document_id: id, reviewedAt: required, slots: z.array(slot).min(1).max(200),
+  document_id: id, reviewedAt: required, publication_date:required.optional(), slots: z.array(slot).min(1).max(200),
   facts: z.array(fact).max(1000).default([]), edits: z.array(edit).max(500).default([])
 };
 
@@ -41,6 +49,7 @@ function proofread(raw) {
   if (Buffer.byteLength(JSON.stringify(raw)) > 512 * 1024) throw Error('payload_limit');
   const data = z.object(input).strict().parse(raw);
   if (!validDate(data.reviewedAt)) throw Error('invalid_review_time');
+  if (data.publication_date!==undefined && !validDay(data.publication_date)) throw Error('invalid_publication_date');
   const slots = new Map(), facts = new Map(), expected = new Map(), items = [], verificationChecks = [];
   const reviewRequired = [];
   for (const s of data.slots) {
@@ -64,7 +73,8 @@ function proofread(raw) {
   for (const f of data.facts) {
     const key = checkKey(f);
     if (!expected.has(key)) throw Error('unknown_target');
-    if (facts.has(key) || (f.unavailable && f.official_value?.trim())) throw Error('conflicting_fact');
+    if (facts.has(key) || (f.unavailable && (f.official_value?.trim() || f.official_timeline || f.publication_basis)) ||
+        (f.official_timeline && (f.official_value!==undefined || f.sources.length || f.publication_basis || f.publication_search_log))) throw Error('conflicting_fact');
     facts.set(key, f);
   }
 
@@ -83,11 +93,38 @@ function proofread(raw) {
     for (const target of fieldTargets(s, fieldsForSlot(s))) {
       const {field,target_id,label} = target;
       const check = { slot_id: s.slot_id, field, ...(target_id ? {target_id,target_label:label} : {}), status: 'not_started' };
-      const f = facts.get(checkKey(check));
+      let f = facts.get(checkKey(check));
       if (f) {
         const { unavailable, ...record } = f;
         Object.assign(check, record);
-        if (missingContactTargets(s,field)) {
+        const time = f.unavailable ? {ok:true} : resolvePublication(f,data.reviewedAt,data.publication_date,currentSource);
+        if (time.ok && time.basis) {
+          f={...f,official_value:time.official_value,sources:time.sources};
+          Object.assign(check,{official_value:time.official_value,sources:time.sources,
+            time_basis:time.basis,comparison_date:time.day,
+            ...(time.effective_from!==undefined?{effective_from:time.effective_from}:{})});
+        }
+        if (!time.ok) {
+          check.status='insufficient_evidence';
+          check.reason=time.reason;
+          // Surface a current mismatch even when publication timing is
+          // unresolved, but label it explicitly as a preliminary finding.
+          // Never create a proposed correction for a historical publication.
+          if (time.code==='publication_date_unconfirmed' && data.publication_date>japanDay(data.reviewedAt) &&
+              f.official_timeline===undefined && f.printed_value?.trim() && f.official_value?.trim() &&
+              s.original_text.includes(f.printed_value.trim()) && f.sources.length &&
+              f.sources.every(src=>currentSource(src,data.reviewedAt)) &&
+              f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
+                (!target_id || (f.printed_value===target.printed_value && src.claim.includes(label)))) &&
+              !missingContactTargets(s,field) &&
+              (field!=='fax' || (faxValueIn(s.original_text,f.printed_value) && f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) &&
+              explainComparison(field,f.printed_value,f.official_value).status==='discrepancy') {
+            check.reason='校閲日現在の公式値との相違がありますが、掲載予定日時点の情報は未確認です。 '+time.reason;
+            finding(s,f,f.printed_value,f.official_value,check.reason,'current_snapshot');
+          }
+          reviewRequired.push(s.slot_id);
+        }
+        else if (missingContactTargets(s,field)) {
           check.status = 'insufficient_evidence';
           check.reason = '同一枠内の複数連絡先を field_targets で別々に列挙してください';
           reviewRequired.push(s.slot_id);
@@ -128,6 +165,8 @@ function proofread(raw) {
           reviewRequired.push(s.slot_id);
         } else {
           Object.assign(check, explainComparison(field, f.printed_value, f.official_value));
+          if (time.basis==='official_timeline') check.reason += ' 掲載基準日 '+time.day+'、'+(time.effective_from ? '発効日 '+time.effective_from : '発効日前の現時点情報')+'。';
+          if (time.basis==='no_announced_change') check.reason += ' 掲載予定日 '+time.day+' までの公表済み変更なしとの調査記録に基づく比較です（将来の変更は保証しません）。';
           if (check.status === 'discrepancy') finding(s, f, f.printed_value, f.official_value, check.reason, 'comparison');
         }
       }
@@ -140,11 +179,11 @@ function proofread(raw) {
   }
   const report = attachCoverageAudit({
     ...(data.page_count ? {page_count:data.page_count} : {}),
-    projectName: data.document_id, reviewedAt: data.reviewedAt, advertiserManifest: manifest,
+    projectName: data.document_id, reviewedAt: data.reviewedAt, ...(data.publication_date?{publication_date:data.publication_date}:{}), advertiserManifest: manifest,
     verificationChecks, items, finalVerdict: '要確認（原稿全枠の網羅性と指摘内容は人が確認してください）'
   });
   return { document_id: data.document_id, report, reviewRequired: [...new Set(reviewRequired)],
     rejected: data.slots.filter(s => s.review === 'rejected'), manifest_verified: false };
 }
 
-module.exports = { input, proofread };
+module.exports = { input, proofread, officialTimeline, publicationSearchLog };

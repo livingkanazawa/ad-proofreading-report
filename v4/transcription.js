@@ -13,6 +13,7 @@ const input = {
   page_count: pipeline.input.page_count,
   document_id: pipeline.input.document_id,
   reviewedAt: pipeline.input.reviewedAt,
+  publication_date: pipeline.input.publication_date,
   synthetic: z.literal(true),
   pages: z.array(z.object({
     page: z.number().int().positive(), width_pt: dimension, height_pt: dimension,
@@ -22,7 +23,7 @@ const input = {
 
 function prepare(raw) {
   if (Buffer.byteLength(JSON.stringify(raw)) > 256*1024) throw Error('payload_limit');
-  const {document_id,reviewedAt,pages,page_count} = z.object(input).strict().parse(raw);
+  const {document_id,reviewedAt,publication_date,pages,page_count} = z.object(input).strict().parse(raw);
   const slots = [], seen = new Set();
   for (const {page,width_pt,height_pt,regions} of pages) {
     if (seen.has(page)) throw Error('duplicate_page');
@@ -39,7 +40,7 @@ function prepare(raw) {
         original_text:r.text, review:'candidate', flags, ocr_text:null, extraction_confidence:null});
     }
   }
-  const review = {page_count,document_id,reviewedAt,slots,facts:[],edits:[]};
+  const review = {page_count,document_id,reviewedAt,...(publication_date!==undefined?{publication_date}:{}),slots,facts:[],edits:[]};
   // Validate downstream limits and geometry before handing the draft to ChatGPT.
   pipeline.proofread(review);
   return review;
