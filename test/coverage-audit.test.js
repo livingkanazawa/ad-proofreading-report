@@ -111,3 +111,42 @@ test('five field comparisons retain reasons and preserve variant characters', ()
   assert.match(result.comparisons[1].reason,/異体字/);
   assert.ok(result.comparisons.every(c => c.reason));
 });
+
+test('vertical Japanese phone numbers compare digit by digit, not by typography', () => {
+  const {compareField} = require('../v4/coverage-audit');
+  assert.equal(compareField('phone','電話（〇九九）一二三│四五六七番','099-123-4567'),'verified');
+  assert.equal(compareField('phone','（〇九九）一二二│四五六七番','099-123-4567'),'discrepancy');
+  assert.equal(compareField('phone','（〇九九）一二三│四五六八番','099-123-4567'),'discrepancy');
+  assert.equal(compareField('phone','099-1O3-4567','099-103-4567'),'unverifiable');
+  assert.equal(compareField('phone','099-123-4567 内線2','099-123-4567'),'unverifiable');
+  assert.equal(compareField('phone','123','123'),'unverifiable');
+});
+
+test('address comparison preserves town characters, numbered components and building details', () => {
+  const {compareField} = require('../v4/coverage-audit');
+  assert.equal(compareField('address','見本市中央二丁目五番二三号 見本ビル','見本市中央2-5-23見本ビル'),'verified');
+  assert.equal(compareField('address','見本市中央二丁目五番二三号 見本ビル','見本市中央1-5-23見本ビル'),'discrepancy');
+  assert.equal(compareField('address','見本市中央ニ173','見本市中央町ニ173'),'discrepancy');
+  assert.equal(compareField('address','見本市中央二丁目五番','見本市中央2番5号'),'discrepancy');
+  assert.equal(compareField('address','見本市中央二丁目五番二三号 見本ビル','見本市中央2-5-23別ビル'),'discrepancy');
+  assert.equal(compareField('address','見本市中央二丁目五番二三号 見本ビル','見本市中央2-5-23見本ビル5F'),'discrepancy');
+  assert.equal(compareField('address','見本市中央ニ173','見本市中央二173'),'discrepancy');
+});
+
+test('declared multiple offices are independently audited, including missing and mismatched evidence', () => {
+  const entries = [{slot_id:'S',advertiser:'見本株式会社',applicable_fields:['address'],
+    original_text:'本社 見本市中央1-1\n営業所 見本市北町2-5-23',
+    field_targets:[
+      {field:'address',target_id:'hq',label:'本社',printed_value:'見本市中央1-1'},
+      {field:'address',target_id:'branch',label:'営業所',printed_value:'見本市北町2-5-23'}
+    ]}];
+  const check = {slot_id:'S',field:'address',target_id:'hq',status:'verified',printed_value:'見本市中央1-1',official_value:'見本市中央1-1',sources:[{...evidence,claim:'本社 見本市中央1-1'}]};
+  const partial = auditCoverage(entries,[check]);
+  assert.ok(!partial.complete);
+  assert.equal(partial.pending[0].key,'S:address:branch');
+  const branch = {...check,target_id:'branch',status:'discrepancy',printed_value:'見本市北町2-5-23',official_value:'見本市北町1-5-23',sources:[{...evidence,claim:'営業所 見本市北町1-5-23'}]};
+  assert.ok(auditCoverage(entries,[check,branch]).complete);
+  assert.ok(auditCoverage(entries,[check,{...branch,sources:[{...evidence,claim:'本社 見本市北町1-5-23'}]}]).errors.some(x=>x.code==='target_evidence_mismatch'));
+  assert.ok(!auditCoverage(entries,[check,{...branch,target_id:undefined}]).complete);
+  assert.ok(auditCoverage(entries,[check,{...branch,status:'not_applicable',reason:'対象外'}]).errors.some(x=>x.code==='declared_target_not_applicable'));
+});

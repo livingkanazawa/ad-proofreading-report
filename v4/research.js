@@ -2,7 +2,7 @@
 const {execFile} = require('node:child_process');
 const path = require('node:path');
 const {proofread} = require('./proofread');
-const {FIELDS, compareField, attachCoverageAudit} = require('./coverage-audit');
+const {FIELDS, compareField, attachCoverageAudit, phoneDigits} = require('./coverage-audit');
 
 function worker(slots, allowed, key) {
   return new Promise((resolve,reject) => {
@@ -34,7 +34,7 @@ function assess(entry) {
   for (const field of ['phone','address','representative']) {
     const value = values[field];
     if (compareField(field,entry.printed[field],value) !== 'verified') continue;
-    if (field==='phone' && !/^0\d{9,10}$/.test(value.normalize('NFKC').replace(/[^0-9]/g,''))) continue;
+    if (field==='phone' && !phoneDigits(value)) continue;
     if (field==='address' && value.length<6) continue;
     matched.push(field);
   }
@@ -70,7 +70,7 @@ function draft(review, entries) {
       checked_at:entry.checked_at, matched:assessment.matched || [],
       candidates:(entry.profiles || []).map(p=>p.url)});
     for (const check of report.verificationChecks) {
-      if (check.slot_id !== slot.slot_id || check.status !== 'not_started') continue;
+      if (check.slot_id !== slot.slot_id || check.status !== 'not_started' || check.target_id) continue;
       check.reason = reason;
       if (entry.observations?.length) check.search_log = entry.observations;
       else if (entry.checked_at) check.search_log = [{query:slot.advertiser,checked_at:entry.checked_at,outcome:reason}];

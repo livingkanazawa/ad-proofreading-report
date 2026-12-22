@@ -63,7 +63,7 @@ function renderReport(report, filename) {
       for (const check of report.checks) {
         if (!check) continue;
         const row = element('div');
-        row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}　${labels[check.status] || check.status}`));
+        row.append(element('strong','',`${check.slot_id}・${fields[check.field] || check.field}${check.target_label ? "（"+check.target_label+"）" : ""}　${labels[check.status] || check.status}`));
         if (check.reason) row.append(element('p','',check.reason));
         if (check.field === 'company_name' && Array.isArray(check.search_log)) {
           for (const log of check.search_log) {

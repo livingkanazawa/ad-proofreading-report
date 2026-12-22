@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { FIELDS, explainComparison, attachCoverageAudit, validSource, validDate } = require('./coverage-audit');
+const { FIELDS, explainComparison, attachCoverageAudit, validSource, validDate, checkKey, fieldTargets } = require('./coverage-audit');
 
 const text = z.string().max(2048);
 const required = z.string().trim().min(1).max(2048);
@@ -11,16 +11,18 @@ const evidence = {
   sources: z.array(source).max(8).default([]),
   verification_confidence: probability.nullable().default(null)
 };
+const target = z.object({field:z.enum(FIELDS),target_id:id,label:required,printed_value:required}).strict();
 const slot = z.object({
   slot_id: id, page: z.number().int().positive(),
   bbox: z.array(z.number().finite().nonnegative()).length(4),
   advertiser: text, review: z.enum(['candidate', 'approved', 'rejected']),
   extraction_confidence: probability.nullable(), flags: z.array(text).max(32).default([]),
   ocr_text: z.string().max(16000).nullable().default(null),
-  original_text: z.string().max(16000).default('')
+  original_text: z.string().max(16000).default(''),
+  field_targets: z.array(target).min(1).max(40).optional()
 }).strict();
 const fact = z.object({
-  slot_id: id, field: z.enum(FIELDS), printed_value: text.optional(), official_value: text.optional(),
+  slot_id: id, field: z.enum(FIELDS), target_id:id.optional(), printed_value: text.optional(), official_value: text.optional(),
   unavailable: z.enum(['not_found','unverifiable','not_started','not_applicable']).optional(),
   reason: text.optional(), ...evidence,
   search_log: z.array(z.object({ query: required, checked_at: required, outcome: required })).max(10).optional()
@@ -47,13 +49,16 @@ function proofread(raw) {
   if (Buffer.byteLength(JSON.stringify(raw)) > 512 * 1024) throw Error('payload_limit');
   const data = z.object(input).strict().parse(raw);
   if (!validDate(data.reviewedAt)) throw Error('invalid_review_time');
-  const slots = new Map(), facts = new Map(), items = [], verificationChecks = [];
+  const slots = new Map(), facts = new Map(), expected = new Map(), items = [], verificationChecks = [];
   const reviewRequired = [];
   for (const s of data.slots) {
     const [x,y,r,b] = s.bbox;
     if (s.page > data.page_count || slots.has(s.slot_id) || x >= r || y >= b) throw Error('invalid_slot');
     if (s.review === 'approved' && !s.advertiser.trim()) throw Error('missing_identity');
     slots.set(s.slot_id, s);
+    const targets = fieldTargets(s, FIELDS);
+    if (!targets) throw Error('invalid_field_targets');
+    for (const t of targets) expected.set(checkKey({...t,slot_id:s.slot_id}),t);
     if (s.review === 'candidate' || (s.review === 'approved' &&
         (s.extraction_confidence === null || s.extraction_confidence < .6 || s.flags.length))) {
       reviewRequired.push(s.slot_id);
@@ -65,14 +70,16 @@ function proofread(raw) {
     if (!entry.sources.every(validSource)) throw Error('invalid_source');
   }
   for (const f of data.facts) {
-    const key = f.slot_id + ':' + f.field;
+    const key = checkKey(f);
+    if (!expected.has(key)) throw Error('unknown_target');
     if (facts.has(key) || (f.unavailable && f.official_value?.trim())) throw Error('conflicting_fact');
     facts.set(key, f);
   }
 
   function finding(s, entry, original, suggestion, reason, origin) {
     items.push({
-      slot_id: s.slot_id, page: s.page, bbox: s.bbox, location: `p.${s.page} ${s.slot_id} ${s.advertiser}`,
+      slot_id: s.slot_id, page: s.page, bbox: s.bbox, location: `p.${s.page} ${s.slot_id} ${s.advertiser}${entry.target_id ? "／" + expected.get(checkKey(entry)).label : ""}`,
+      ...(entry.target_id ? {target_id:entry.target_id} : {}),
       category: entry.field, severity: '要確認', status: '要確認', original, suggestion, reason,
       problem: origin === 'comparison' ? '原稿と提示された公式値に相違があります' : reason,
       origin, extraction_confidence: s.extraction_confidence,
@@ -81,13 +88,18 @@ function proofread(raw) {
     });
   }
   for (const s of manifest) {
-    for (const field of FIELDS) {
-      const f = facts.get(s.slot_id + ':' + field);
-      const check = { slot_id: s.slot_id, field, status: 'not_started' };
+    for (const target of fieldTargets(s, FIELDS)) {
+      const {field,target_id,label} = target;
+      const check = { slot_id: s.slot_id, field, ...(target_id ? {target_id,target_label:label} : {}), status: 'not_started' };
+      const f = facts.get(checkKey(check));
       if (f) {
         const { unavailable, ...record } = f;
         Object.assign(check, record);
-        if (unavailable) check.status = unavailable;
+        if (target_id && unavailable === 'not_applicable') {
+          check.status = 'insufficient_evidence';
+          check.reason = '原稿に記載された照合対象を対象外にはできません';
+          reviewRequired.push(s.slot_id);
+        } else if (unavailable) check.status = unavailable;
         else if (!f.sources.length) check.status = 'insufficient_evidence';
         else if (!f.sources.every(src => currentSource(src, data.reviewedAt))) {
           check.status = 'insufficient_evidence';
@@ -107,7 +119,11 @@ function proofread(raw) {
           check.reason = '原稿転記に照合対象の印字値が見つかりません。PDF画像と転記内容を再確認してください';
           reviewRequired.push(s.slot_id);
         }
-        else {
+        else if (target_id && (f.printed_value !== target.printed_value || !f.sources.some(src => src.claim.includes(label) && src.claim.includes(f.official_value)))) {
+          check.status = 'insufficient_evidence';
+          check.reason = '照合対象の拠点・役職と原稿値または出典記載が一致しません';
+          reviewRequired.push(s.slot_id);
+        } else {
           Object.assign(check, explainComparison(field, f.printed_value, f.official_value));
           if (check.status === 'discrepancy') finding(s, f, f.printed_value, f.official_value, check.reason, 'comparison');
         }

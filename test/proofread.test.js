@@ -79,3 +79,32 @@ test('reused, future and unrelated source claims do not verify a field', () => {
     assert.ok(result.reviewRequired.includes('A'));
   }
 });
+
+test('one advertisement can flag a branch address without flagging the head office', () => {
+  const data = structuredClone(fixture);
+  const s = data.slots[0];
+  s.original_text += '\n本社 見本市中央一丁目一番地\n北町営業所 見本市北町二丁目五番二三号';
+  s.field_targets = [
+    {field:'address',target_id:'head',label:'本社',printed_value:'見本市中央一丁目一番地'},
+    {field:'address',target_id:'branch',label:'北町営業所',printed_value:'見本市北町二丁目五番二三号'}
+  ];
+  data.facts = data.facts.filter(f=>f.slot_id!=='A'||f.field!=='address');
+  const make = (target,official_value,label=target.label) => ({
+    slot_id:'A',field:'address',target_id:target.target_id,printed_value:target.printed_value,official_value,
+    sources:[{url:'https://example.invalid/offices',checked_at:data.reviewedAt,claim:label+' '+official_value}]
+  });
+  data.facts.push(make(s.field_targets[0],'見本市中央1-1'));
+  const partial = proofread(data).report;
+  assert.ok(partial.audit_v4.pending.some(x=>x.key==='A:address:branch'));
+  data.facts.push(make(s.field_targets[1],'見本市北町1-5-23'));
+  const {report} = proofread(data);
+  assert.equal(report.verificationChecks.find(c=>c.target_id==='head').status,'verified');
+  assert.equal(report.verificationChecks.find(c=>c.target_id==='branch').status,'discrepancy');
+  assert.equal(report.items.filter(i=>i.target_id==='branch').length,1);
+  assert.match(report.items.find(i=>i.target_id==='branch').location,/北町営業所/);
+  assert.ok(!report.items.some(i=>i.target_id==='head'));
+  data.facts.at(-1).sources[0].claim='本社 見本市北町1-5-23';
+  assert.equal(proofread(data).report.verificationChecks.find(c=>c.target_id==='branch').status,'insufficient_evidence');
+  data.facts.at(-1).target_id='unknown';
+  assert.throws(()=>proofread(data),/unknown_target/);
+});
