@@ -17,12 +17,12 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .layout import names, proposals, trade_names, frame_rectangles, NAME, CONTACT
+    from .layout import names, proposals, trade_names, frame_rectangles, NAME, CONTACT, display_identity_candidates
     from .native_text import reconstruct_native_lines, partition_native_lines, gapped_organization_candidates
 else:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from layout import names, proposals, trade_names, frame_rectangles, NAME, CONTACT
+    from layout import names, proposals, trade_names, frame_rectangles, NAME, CONTACT, display_identity_candidates
     from native_text import reconstruct_native_lines, partition_native_lines, gapped_organization_candidates
 
 
@@ -98,6 +98,8 @@ def enrich(candidate, page, rect, ocr):
         candidate["retry_ocr"] = retry
         readings.append(retry)
         readings.sort(key=heading_quality, reverse=True)
+    native_identities = names(native_names)
+    candidate["native_identity_candidates"] = native_identities
     options = names(native_names + [line for r in readings for line in r["lines"]] + other["lines"])
     flags = []
     # A deliberately tracked provisional candidate, never a replacement for
@@ -107,11 +109,18 @@ def enrich(candidate, page, rect, ocr):
     if repairs:
         flags.append("native_gapped_identity")
         options = list(dict.fromkeys(options + [r["value"] for r in repairs]))
+    display = display_identity_candidates(candidate["lines"])
+    candidate["display_identity_candidates"] = display
+    if not options and display:
+        options = list(dict.fromkeys(r["value"] for r in display))
+        flags.append("native_display_identity")
     if not options:
         options = trade_names(native_names) or trade_names(preferred["lines"])
         if options:
             flags.append("weak_trade_name")
-    if len(options) > 1:
+    if len(native_identities) > 1:
+        flags.append("multiple_native_identities")
+    if len(options) > 1 and set(options) != set(native_identities):
         flags.append("possible_merge_or_ocr_conflict")
     if not options:
         flags.append("unknown_advertiser")

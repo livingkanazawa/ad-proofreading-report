@@ -4,6 +4,21 @@ const assert = require('node:assert/strict');
 const {proofread} = require('../v4/proofread');
 const fixture = require('./fixtures/review.json');
 
+test('display identity is not corrected to legal operator name, but comparable display names can differ',()=>{
+  const reviewedAt='2026-12-23T00:00:00Z';
+  const s={slot_id:'A',page:1,bbox:[0,0,100,100],review:'approved',advertiser:'ホテル見本の森',
+    original_text:'ホテル見本の森\n総支配人見本太郎',extraction_confidence:1,flags:['native_display_identity']};
+  const make=official_value=>({document_id:'synthetic-display-name',reviewedAt,slots:[s],facts:[{
+    slot_id:'A',field:'company_name',printed_value:s.advertiser,official_value,
+    sources:[{url:'https://example.invalid/about',checked_at:reviewedAt,claim:'公式名称 '+official_value}]}]});
+  const unconfirmed=proofread(make('株式会社見本観光')).report;
+  assert.equal(unconfirmed.verificationChecks.find(x=>x.field==='company_name').status,'insufficient_evidence');
+  assert.equal(unconfirmed.items.length,0);
+  const incorrect=proofread(make('ホテル見本の丘')).report;
+  assert.equal(incorrect.verificationChecks.find(x=>x.field==='company_name').status,'discrepancy');
+  assert.equal(incorrect.items[0].suggestion,'ホテル見本の丘');
+});
+
 test('machine discrepancies and editorial proposals remain distinguishable', () => {
   const result = proofread(fixture);
   assert.deepEqual(result, proofread(fixture));

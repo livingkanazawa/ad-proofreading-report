@@ -92,7 +92,9 @@ def proposals(page, boxes):
 
 
 LEGAL = r'(?:株式会社|有限会社|合同会社|合資会社|合名会社|税理士法人|弁護士法人|司法書士法人|行政書士法人|社会福祉法人|一般社団法人|公益社団法人|医療法人|学校法人|公益財団法人|一般財団法人)'
-NAME = re.compile(rf'(?:{LEGAL}[^。、！？!?,:：]{{1,32}}|[^。、！？!?,:：]{{1,32}}(?:{LEGAL}|協同組合|協会|商工会議所|信用金庫|病院|大学|財団))')
+_ASSOCIATION = r'(?:協同組合(?:連合会)?|共済組合(?:連合会)?|信用基金協会|協会|商工会議所|信用金庫|病院|大学|財団)'
+_BRANCH = r'(?:[^。、！？!?,:：]{1,20}(?:支店|支所|事務所|事業本部))?'
+NAME = re.compile(rf'(?:{LEGAL}[^。、！？!?,:：]{{1,32}}|[^。、！？!?,:：]{{1,32}}{LEGAL}|[^。、！？!?,:：]{{1,32}}{_ASSOCIATION}{_BRANCH})')
 CONTACT = re.compile(r'代表|取締役|社長|理事長|院長|住所|所在地|電話|TEL|〒|丁目|番地|[0-9０-９]{3}', re.I)
 
 
@@ -114,3 +116,57 @@ def trade_names(lines):
                 and re.fullmatch(r'[一-龥々ぁ-んァ-ヶーA-Za-z]{1,15}(?:商店|製作所|工務店|薬局|医院|印刷|書店|旅館|ホテル|工房|建設|銀行)', value)):
             candidates.append(value)
     return candidates
+
+
+# Printed display identities are not necessarily registered corporate names.
+# Require an independently printed contact and role, plus heading geometry.
+# This fallback is deliberately limited to identifiable business-name shapes.
+_DISPLAY_CHARS = re.compile(r'^[\u3400-\u9fff\U00020000-\U000323af\u3040-\u30ff々ヶーA-Za-zＡ-Ｚａ-ｚ・＆&（）() \t　]{3,55}$')
+_PROFESSIONAL = r'(?:公認会計士|税理士|弁護士|司法書士|行政書士)'
+_OFFICE_NAME = re.compile(rf'(?:.+(?:法律事務所|会計事務所|税理士事務所|司法書士事務所|行政書士事務所|弁護士事務所|会計士事務所)|{_PROFESSIONAL}.+事務所|.+会計|.+(?:アドバイザリー|経営|会計|税務|法務|コンサルティング)グループ)')
+_HOTEL_NAME = re.compile(r'(?:ホテル.{2,40}|.{2,40}ホテル)')
+_PRO_ROLE = re.compile(rf'^(?:代表)?{_PROFESSIONAL}')
+_HOTEL_ROLE = re.compile(r'^(?:総支配人|支配人|代表取締役|社長)')
+_EVENT_CUE = re.compile(r'会場|開催|受付|申込|募集|アクセス|徒歩|料金|宿泊プラン|宴会|につ[いき]て|のご案内|を募集|で開催')
+_CONTACT_LINE = re.compile(r'^(?:電話(?:番号)?|TEL|〒|住所|所在地|FAX|ファックス)|^[\u3400-\u9fff\u3040-\u30ff々ヶー]{1,26}[市区町村郡][\u3400-\u9fff\u3040-\u30ff々ヶー].*[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|[‐‑－−―ー─│｜|–—-]|$)',re.I)
+
+
+def display_identity_candidates(lines):
+    """Retain exact native heading text and evidence, never infer a legal name.
+
+    A non-corporate name may be a facility, office or shared group brand.
+    Preserve its candidate status and avoid converting an event venue to an
+    advertiser solely because it contains a business-name word.
+    """
+    records = [(i, line, ''.join(line['text'].split())) for i, line in enumerate(lines)
+               if line['text'].strip() and not line.get('ambiguous_vertical')]
+    if any(_EVENT_CUE.search(value) for _, _, value in records):
+        return []
+    contacts = [(i, line) for i, line, value in records if _CONTACT_LINE.search(value)]
+    if not contacts:
+        return []
+    out = []
+    for i, heading, value in records:
+        if not _DISPLAY_CHARS.fullmatch(value) or CONTACT.search(value) or NAME.fullmatch(value):
+            continue
+        if _OFFICE_NAME.fullmatch(value):
+            kind, role_pattern = 'professional_office_or_group', _PRO_ROLE
+        elif _HOTEL_NAME.fullmatch(value):
+            kind, role_pattern = 'hotel', _HOTEL_ROLE
+        else:
+            continue
+        # No claim that a person mentioned in an article owns the venue.
+        # Vertical headings are to the right of contact lines, horizontal
+        # headings are above. The role may occupy a different column.
+        x0,y0,x1,y1 = heading['bbox']
+        vertical = heading.get('vertical',False)
+        def follows(line):
+            a,b,c,d = line['bbox']
+            return ((a+c)/2 < (x0+x1)/2 if vertical else (b+d)/2 > (y0+y1)/2)
+        roles = [j for j,line,text in records if j!=i and role_pattern.search(text) and follows(line)]
+        located = [j for j,line in contacts if j!=i and follows(line)]
+        if roles and located:
+            out.append({'value':heading['text'].strip(), 'line_index':i,
+                        'role_line_indices':roles, 'contact_line_indices':located,
+                        'kind':kind, 'status':'visual_review_required'})
+    return out

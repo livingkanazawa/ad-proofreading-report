@@ -194,7 +194,7 @@ function detectedContactValues(slot,field) {
 // Conservative identity candidates from separate printed lines. Never split a
 // logo or run prose by guessing; the reviewer must enumerate all entities.
 const LEGAL_FORM='(?:株式会社|有限会社|合同会社|合資会社|合名会社|税理士法人|弁護士法人|司法書士法人|行政書士法人|医療法人|学校法人|社会福祉法人|公益社団法人|一般社団法人|公益財団法人|一般財団法人)';
-const orgName=new RegExp('^(?:'+LEGAL_FORM+'[^。！？!?,:：、]{1,55}|[^。！？!?,:：、]{1,55}'+LEGAL_FORM+'|[^。！？!?,:：、]{1,55}(?:協同組合(?:連合会)?|漁業共済組合|漁業信用基金協会)(?:[ 　]*(?:[^。！？!?,:：、]{1,20}(?:支店|支所|事務所|事業本部)))?)$');
+const orgName=new RegExp('^(?:'+LEGAL_FORM+'[^。！？!?,:：、]{1,55}|[^。！？!?,:：、]{1,55}'+LEGAL_FORM+'|[^。！？!?,:：、]{1,55}(?:協同組合(?:連合会)?|共済組合(?:連合会)?|信用基金協会|協会|商工会議所|信用金庫|病院|大学|財団)(?:[ 　]*(?:[^。！？!?,:：、]{1,20}(?:支店|支所|事務所|事業本部)))?)$');
 const rolePart='(?:代表取締役(?:会長|社長)?|取締役(?:会長|社長)?|代表理事|理事長|副理事長|総支配人|支店長|所長|院長|会長|社長|代表(?:税理士|弁護士|司法書士|行政書士)|公認会計士|税理士|弁護士|司法書士|行政書士)';
 const rolePrefix=new RegExp('^'+rolePart);
 const roleOnly=new RegExp('^(?:'+rolePart+'[ ・　]*)+$');
@@ -266,7 +266,13 @@ function detectedTitles(slot) {
 function detectedIdentityValues(slot,field) {
   if (field==='representative') return distinctValues(field,detectedPeople(slot).map(x=>x.name));
   if (field!=='company_name') return [];
-  return distinctValues(field,linesOf(slot).filter(v=>orgName.test(v) && !/(?:電話|FAX|〒|住所|所在地|代表取締役|[0-9０-９]{3}|を運営|の皆様|よりお知らせ|について)/i.test(v)));
+  const legal=distinctValues(field,linesOf(slot).filter(v=>orgName.test(v) && !/(?:電話|FAX|〒|住所|所在地|代表取締役|[0-9０-９]{3}|を運営|の皆様|よりお知らせ|について)/i.test(v)));
+  if (legal.length) return legal;
+  // A provisional display-name heading is still a printed identity to
+  // inspect, not a reason to omit the company-name comparison entirely.
+  if (nonempty(slot.advertiser) && (slot.flags?.includes('native_display_identity') || displayNameShape(slot.advertiser)))
+    return distinctValues(field,linesOf(slot).filter(v=>compareField(field,v,slot.advertiser)==='verified'));
+  return [];
 }
 // Clearly labelled addresses only. Preserve the exact office label and printed
 // value, including identical addresses at distinct explicitly named offices.
@@ -379,12 +385,25 @@ function partialFieldValue(slot,field,value) {
   else return false;
   // A full visually proposed gapped name is not proof by itself, but a
   // shorter fragment must not be promoted as the complete printed name.
-  if (field==='company_name' && slot.flags?.includes('native_gapped_identity') &&
+  if (field==='company_name' && (slot.flags?.includes('native_gapped_identity') || slot.flags?.includes('native_display_identity')) &&
       nonempty(slot.advertiser) && compareField(field,slot.advertiser,value)!=='verified' &&
       slot.advertiser.replace(/\s/g,'').includes(value.trim().replace(/\s/g,''))) return true;
   if (candidates.some(v=>compareField(field,v,value)==='verified')) return false;
   const short=value.trim();
   return candidates.some(v=>v.trim()!==short && v.includes(short));
+}
+// A hotel, office or umbrella group name can be correct even when the
+// operating corporation has a different registered name. Verify the same
+// kind of identity instead of generating a corporate-name replacement.
+function displayNameShape(value) {
+  return nonempty(value) && /(?:^ホテル.{2,40}$|.{2,40}ホテル$|.+(?:会計|法律事務所|会計事務所|税理士事務所|司法書士事務所|行政書士事務所|弁護士事務所|会計士事務所|アドバイザリーグループ|経営グループ|会計グループ|税務グループ|法務グループ|コンサルティンググループ)$|^(?:公認会計士|税理士|弁護士|司法書士|行政書士).+事務所$)/u.test(value);
+}
+function displayIdentityMismatch(slot,field,printed,official) {
+  if (field!=='company_name' || !nonempty(printed) || !nonempty(official)) return false;
+  const legal=new RegExp(LEGAL_FORM);
+  return !legal.test(printed) && legal.test(official) &&
+    ((slot.flags?.includes('native_display_identity') && compareField('company_name',slot.advertiser,printed)==='verified') ||
+      (displayNameShape(printed) && linesOf(slot).includes(printed.trim())));
 }
 function unscopedMultiTarget(slot,field,targetId) {
   if (targetId) return false;
@@ -559,6 +578,8 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
           errors.push({code:'official_claim_missing',key});
         if (partialFieldValue(slots.get(check.slot_id),check.field,check.printed_value))
           errors.push({code:'partial_printed_value',key});
+        if (displayIdentityMismatch(slots.get(check.slot_id),check.field,check.printed_value,check.official_value))
+          errors.push({code:'display_legal_identity_mismatch',key});
         if (nonempty(check.official_value) && !sources.some(src=>validSource(src) &&
             src.claim.includes(check.official_value.trim()) && !partialFieldValue({original_text:src.claim},check.field,check.official_value)))
           errors.push({code:'partial_official_value',key});
@@ -672,4 +693,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch };

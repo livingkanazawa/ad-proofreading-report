@@ -485,3 +485,38 @@ test('a visually flagged gapped advertising name cannot certify its shortened fr
   assert.equal(partialFieldValue(s,'company_name','株式会社架空見'),true);
   assert.equal(partialFieldValue({...s,original_text:'株式会社架空見本'},'company_name','株式会社架空見本'),false);
 });
+
+test('display name is not the operating corporation and cannot be marked compared on that basis',()=>{
+  const {observedFields,partialFieldValue,displayIdentityMismatch}=require('../v4/coverage-audit');
+  const s={slot_id:'A',advertiser:'ホテル見本の森',original_text:'ホテル見本の森\n総支配人見本太郎',
+    flags:['native_display_identity'],applicable_fields:['company_name']};
+  assert.ok(observedFields(s).includes('company_name'));
+  assert.equal(partialFieldValue(s,'company_name','ホテル見本'),true);
+  assert.equal(displayIdentityMismatch(s,'company_name',s.advertiser,'株式会社見本観光'),true);
+  assert.equal(displayIdentityMismatch({...s,flags:[]},'company_name',s.advertiser,'株式会社見本観光'),true);
+  const c={slot_id:'A',field:'company_name',status:'discrepancy',printed_value:s.advertiser,
+    official_value:'株式会社見本観光',sources:[{...evidence,claim:'運営法人 株式会社見本観光'}]};
+  const r=auditCoverage([s],[c]);
+  assert.ok(r.errors.some(e=>e.code==='display_legal_identity_mismatch'));
+  assert.equal(r.coverage.compared_fields,0);
+  assert.equal(auditCoverage([s],[{...c,status:'verified',official_value:s.advertiser,
+    sources:[{...evidence,claim:'施設名 '+s.advertiser}]}]).coverage.compared_fields,1);
+});
+
+test('five cooperative and association headings need five independent identity checks',()=>{
+  const {detectedIdentityValues}=require('../v4/coverage-audit');
+  const names=['架空県緑町協同組合','東部見本協同組合連合会','合同架空共済組合',
+    '見本共済協同組合連合会','春風信用基金協会北支所'];
+  const s={slot_id:'A',advertiser:names[0],original_text:names.join('\n'),applicable_fields:['company_name']};
+  assert.deepEqual(detectedIdentityValues(s,'company_name'),names);
+  const check={slot_id:'A',field:'company_name',status:'verified',printed_value:names[0],official_value:names[0],
+    sources:[{...evidence,claim:names[0]}]};
+  const unscoped=auditCoverage([s],[check]);
+  assert.ok(unscoped.errors.some(e=>e.code==='multiple_identity_targets_missing'&&e.missing_count===5));
+  assert.equal(unscoped.coverage.compared_fields,0);
+  const slots=[{...s,field_targets:names.map((name,i)=>({field:'company_name',target_id:'org-'+i,label:name,printed_value:name}))}];
+  const partial=auditCoverage(slots,[{...check,target_id:'org-0'}]);
+  assert.equal(partial.coverage.compared_fields,1);
+  assert.equal(partial.coverage.expected_fields,5);
+  assert.equal(partial.complete,false);
+});

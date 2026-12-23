@@ -22,11 +22,23 @@ def prepare(path, ocr=None):
             flags = list(c['flags'])
             if page['warnings']:
                 flags.append('check_layout')
-            slots.append(dict(slot_id=c['slot_id'], page=page['page'], bbox=c['bbox'],
+            slot = dict(slot_id=c['slot_id'], page=page['page'], bbox=c['bbox'],
                               original_text=native or text, ocr_text=text if ocr else None,
                               advertiser=next(iter(c['advertiser_candidates']), ''),
                               extraction_confidence=max(0, min(scores))/100 if scores else None,
-                              review='candidate', flags=flags))
+                              review='candidate', flags=flags)
+            # Keep every distinct full-line native identity separately.
+            # These are provisional targets, not approved organizations;
+            # OCR conflicts or gapped names still need a visual review.
+            identities = c.get('native_identity_candidates', [])
+            if 1 < len(identities) <= 40:
+                lines = {''.join(line['text'].split()):line['text'].strip() for line in c['lines']
+                         if not line.get('ambiguous_vertical')}
+                slot['field_targets'] = [dict(field='company_name',target_id=f'org-{i:02d}',label=lines[name],printed_value=lines[name])
+                                         for i,name in enumerate(identities,1)]
+            elif len(identities)>40:
+                flags.append('identity_target_limit')
+            slots.append(slot)
     return dict(page_count=inventory['page_count'], document_id=hashlib.sha256(path.read_bytes()).hexdigest(), slots=slots,
                 reviewedAt=datetime.now(timezone.utc).isoformat(timespec='seconds'), facts=[], edits=[])
 
