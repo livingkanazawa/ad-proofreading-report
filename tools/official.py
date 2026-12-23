@@ -149,6 +149,36 @@ def printed_phones(text):
     return values
 
 
+# Standalone Japanese addresses in vertical name-card ads often have no label.
+# Use a restrictive line pattern, never infer a locality from prose or a venue.
+_BARE_LOCALITY = re.compile(r'^[\u3400-\u9fff\u3040-\u30ff々ヶー]{1,26}[市区町村郡][\u3400-\u9fff\u3040-\u30ff々ヶー]')
+_BARE_NUMBER = re.compile(r'[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|区|[‐‑－−―ー─│｜|–—-]|$)')
+_NON_ADDRESS = re.compile(r'電話|FAX|ファックス|https?:|会場|開催|入場|受付|申込|募集|アクセス|徒歩|分以内|円|年[度月]|月[0-9０-９一二三四五六七八九十]+日', re.I)
+_OFFICE_LABEL = re.compile(r'^(?:本社|本店|本部|[\w々ヶー]{0,20}(?:支店|支社|支所|営業所|事業所|事務所|工場))(?:住所|所在地)?$|^(?:住所|所在地)$')
+
+
+def printed_addresses(text):
+    candidates = set()
+    lines = [line.strip() for line in text.splitlines() if line.strip()]
+    for i, line in enumerate(lines):
+        inline = re.match(r'^([^ \t　：:]{1,30})[ \t　：:]+(.+)$', line)
+        if inline and _OFFICE_LABEL.fullmatch(inline[1]):
+            candidates.add(inline[2].strip())
+            continue
+        if _OFFICE_LABEL.fullmatch(line) and i+1 < len(lines):
+            next_line=lines[i+1]
+            if _BARE_LOCALITY.match(next_line) and _BARE_NUMBER.search(next_line):
+                candidates.add(next_line)
+            continue
+        if i and re.match(r'^(?:会場|開催場所|集合場所|アクセス|地図)(?:[：:]|$)', lines[i-1]):
+            continue
+        value=re.sub(r'^〒[0-9０-９]{3}[-－‐ー]?[0-9０-９]{4}[ \t　]*','',line)
+        if (len(value)<=120 and _BARE_LOCALITY.match(value) and _BARE_NUMBER.search(value)
+                and not re.search(r'[。！？!／/]',value) and not _NON_ADDRESS.search(value)):
+            candidates.add(value)
+    return candidates
+
+
 def printed_values(text):
     values = {f:set() for f in FIELDS}
     for line in text.splitlines():
@@ -169,6 +199,7 @@ def printed_values(text):
                 values['representative'].add(parts[2])
             elif re.fullmatch(r'(?:株式会社|有限会社|合同会社).+|.+(?:株式会社|有限会社|合同会社)', line):
                 values['company_name'].add(line)
+    values['address'].update(printed_addresses(text))
     values['phone'] = set(printed_phones(text).values())
     return {k:next(iter(v)) for k,v in values.items() if len(v)==1}
 

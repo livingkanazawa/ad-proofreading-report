@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets } = require('./coverage-audit');
+const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets, partialFieldValue } = require('./coverage-audit');
 
 const {validDay, japanDay, resolvePublication} = require('./publication');
 const text = z.string().max(2048);
@@ -117,6 +117,9 @@ function proofread(raw) {
               f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
                 (!target_id || (f.printed_value===target.printed_value && src.claim.includes(label)))) &&
               !unscopedMultiTarget(s,field,target_id) &&
+              !partialFieldValue(s,field,f.printed_value) &&
+              f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
+                !partialFieldValue({original_text:src.claim},field,f.official_value)) &&
               (field!=='fax' || (faxValueIn(s.original_text,f.printed_value) && f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) &&
               (field!=='phone' || (!phoneContextMismatch(s.original_text,f.printed_value) && f.sources.some(src=>src.claim.includes(f.official_value.trim()) && !phoneContextMismatch(src.claim,f.official_value)))) &&
               explainComparison(field,f.printed_value,f.official_value).status==='discrepancy') {
@@ -152,6 +155,13 @@ function proofread(raw) {
                  !s.original_text.includes(f.printed_value.trim())) {
           check.status = 'insufficient_evidence';
           check.reason = '原稿転記に照合対象の印字値が見つかりません。PDF画像と転記内容を再確認してください';
+          reviewRequired.push(s.slot_id);
+        }
+        else if (partialFieldValue(s,field,f.printed_value) ||
+                 !f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
+                   !partialFieldValue({original_text:src.claim},field,f.official_value))) {
+          check.status = 'insufficient_evidence';
+          check.reason = '原稿または根拠により長い照合候補があります。住所・氏名・役職・URL等を途中で切らずに確認してください';
           reviewRequired.push(s.slot_id);
         }
         else if (field === 'fax' && (!faxValueIn(s.original_text,f.printed_value) ||

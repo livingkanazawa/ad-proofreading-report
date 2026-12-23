@@ -218,3 +218,25 @@ test('proofread refuses an unscoped head office address while preserving other f
   assert.equal(result.report.audit_v4.coverage.undeclared_target_candidates,1);
   assert.ok(result.reviewRequired.includes('A'));
 });
+
+test('proofread rejects partial strings that conceal a full building address, title or URL',()=>{
+  const reviewedAt='2026-12-23';
+  const slot={slot_id:'A',page:1,bbox:[0,0,100,100],advertiser:'株式会社見本',review:'approved',
+    extraction_confidence:1,original_text:'株式会社見本\n見本市中央1-1 見本ビル5F\n代表取締役社長 青木一郎\nhttps://example.invalid/Event'};
+  const base={document_id:'synthetic-partial',reviewedAt,slots:[slot]};
+  const fact=(field,printed_value,official_value,claim)=>({slot_id:'A',field,printed_value,official_value,
+    sources:[{url:'https://example.invalid/profile',checked_at:reviewedAt,claim}]});
+  const partial=[
+    fact('address','見本市中央1-1','見本市中央1-1','住所 見本市中央1-1 見本ビル6F'),
+    fact('title','代表取締役','代表取締役','代表取締役社長 青木一郎'),
+    fact('url','https://example.invalid','https://example.invalid','https://example.invalid/Event')
+  ];
+  const r=proofread({...base,facts:partial});
+  assert.equal(r.report.items.length,0);
+  for (const field of ['address','title','url']) assert.equal(r.report.verificationChecks.find(x=>x.field===field).status,'insufficient_evidence');
+  assert.deepEqual(r.reviewRequired,['A']);
+  const full=fact('address','見本市中央1-1 見本ビル5F','見本市中央1-1 見本ビル6F','住所 見本市中央1-1 見本ビル6F');
+  const good=proofread({...base,facts:[full]});
+  assert.equal(good.report.items[0].category,'address');
+  assert.equal(good.report.verificationChecks.find(x=>x.field==='address').status,'discrepancy');
+});

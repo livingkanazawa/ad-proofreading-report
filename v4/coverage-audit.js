@@ -223,10 +223,22 @@ function detectedIdentityValues(slot,field) {
 // value, including identical addresses at distinct explicitly named offices.
 // An unlabelled location in prose or an event venue is not an office address.
 const officeLabel = /^(?:(?:本社|本店|本部|(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20})(?:支店|支社|支所|営業所|事業所|事務所|工場)))(?:所在地|住所)?$|^(?:住所|所在地)$/u;
+// Standalone Japanese locality and house-number lines frequently omit 住所.
+// Keep this an extraction candidate: it may be a venue or a different office.
+function bareAddress(line) {
+  if (!nonempty(line)) return null;
+  const value=line.trim().replace(/^〒[0-9０-９]{3}[-－‐ー]?[0-9０-９]{4}[ \t　]*/,'');
+  const locality=/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶー]{1,26}[市区町村郡][\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶー]/u;
+  return value.length<=120 && locality.test(value) &&
+    /[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|区|[‐‑－−―ー─│｜|–—-]|$)/.test(value) &&
+    !/[。！？!／/]/.test(value) &&
+    !/(?:電話|FAX|ファックス|https?:|会場|開催|入場|受付|申込|募集|アクセス|徒歩|分以内|円|年[度月]|月[0-9０-９一二三四五六七八九十]+日)/i.test(value)
+    ? value : null;
+}
 function detectedAddresses(slot) {
   const lines=linesOf(slot),out=[];
   const looksLikeAddress=v=>v.length<=120 && /[都道府県市区町村郡]/.test(v) &&
-    /[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|[‐‑－−―ー─│｜|–—-]|$)/.test(v) &&
+    /[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|区|[‐‑－−―ー─│｜|–—-]|$)/.test(v) &&
     !/[。！？!]/.test(v) && !/(?:電話|FAX|ファックス|https?:\/\/)/i.test(v);
   function add(label,value) {
     label=label.trim();
@@ -243,7 +255,9 @@ function detectedAddresses(slot) {
     const line=lines[i];
     const inline=line.match(/^([^ \t　：:]{1,30})[ \t　：:]+(.+)$/);
     if (inline) add(inline[1],inline[2]);
-    else if (officeLabel.test(line) && lines[i+1]) add(line,lines[i+1]);
+    if (officeLabel.test(line) && lines[i+1]) add(line,lines[i+1]);
+    const bare=inline && officeLabel.test(inline[1]) ? null : bareAddress(line);
+    if (bare && !/^(?:会場|開催場所|集合場所|アクセス|地図)(?:[：:]|$)/.test(lines[i-1]||'')) add('住所',bare);
   }
   return out;
 }
@@ -278,6 +292,21 @@ function missingTitleTargets(slot) {
   const targets=(Array.isArray(slot.field_targets)?slot.field_targets:[]).filter(t=>t?.field==='title');
   return people.filter(p=>!targets.some(t=>typeof t.label==='string' &&
     compareField('representative',t.label,p.name)==='verified' && compareField('title',t.printed_value,p.role)==='verified'));
+}
+// Substring containment alone is not proof of a full printed value. For
+// identifiable candidates, require the complete text (allow only established
+// formatting equivalence). A different, non-overlapping field is not inferred.
+function partialFieldValue(slot,field,value) {
+  if (!nonempty(value) || !nonempty(slot.original_text)) return false;
+  let candidates;
+  if (field==='address') candidates=detectedAddresses(slot).map(p=>p.value);
+  else if (field==='title') candidates=detectedPeople(slot).map(p=>p.role);
+  else if (['company_name','representative'].includes(field)) candidates=detectedIdentityValues(slot,field);
+  else if (field==='url') candidates=detectedContactValues(slot,field);
+  else return false;
+  if (candidates.some(v=>compareField(field,v,value)==='verified')) return false;
+  const short=value.trim();
+  return candidates.some(v=>v.trim()!==short && v.includes(short));
 }
 function unscopedMultiTarget(slot,field,targetId) {
   if (targetId) return false;
@@ -444,6 +473,11 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
           errors.push({code:'printed_value_not_found',key});
         if (!nonempty(check.official_value) || !sources.some(src=>validSource(src) && src.claim.includes(check.official_value.trim())))
           errors.push({code:'official_claim_missing',key});
+        if (partialFieldValue(slots.get(check.slot_id),check.field,check.printed_value))
+          errors.push({code:'partial_printed_value',key});
+        if (nonempty(check.official_value) && !sources.some(src=>validSource(src) &&
+            src.claim.includes(check.official_value.trim()) && !partialFieldValue({original_text:src.claim},check.field,check.official_value)))
+          errors.push({code:'partial_official_value',key});
         if (reviewedAt!==undefined && (!validDate(reviewedAt) || !sources.every(src=>currentSource(src,reviewedAt))))
           errors.push({code:'source_date_outside_window',key});
       }
@@ -554,4 +588,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue };

@@ -391,3 +391,30 @@ test('one person with multiple printed roles still needs separate title checks',
     {field:'title',target_id:'chair',label:'青木一郎',printed_value:'理事長'}];
   assert.equal(auditCoverage([s],[]).errors.length,0);
 });
+
+test('standalone unlabelled Japanese addresses are audited and cannot be skipped',()=>{
+  const {detectedAddresses,observedFields}=require('../v4/coverage-audit');
+  const s={slot_id:'A',advertiser:'見本株式会社',applicable_fields:['company_name'],
+    original_text:'見本株式会社\n〒123-4567 見本市中央二丁目五番二三号 見本ビル5F'};
+  assert.deepEqual(detectedAddresses(s).map(p=>p.value),['見本市中央二丁目五番二三号 見本ビル5F']);
+  assert.ok(observedFields(s).includes('address'));
+  assert.equal(auditCoverage([s],[{slot_id:'A',field:'address',status:'not_applicable',reason:'住所なし'}]).errors.some(e=>e.code==='printed_contact_not_applicable'),true);
+  assert.deepEqual(detectedAddresses({original_text:'会場\n見本市緑町1-2\n見本市で12月1日開催'}),[]);
+  assert.deepEqual(detectedAddresses({original_text:'本社 見本市中央1-1\n北町営業所 見本市北町2-5-23'}).map(p=>p.label),['本社','北町営業所']);
+  const two={...s,original_text:'見本市中央1-1\n見本市北町2-5-23'};
+  assert.equal(auditCoverage([two],[]).coverage.undeclared_target_candidates,2);
+});
+
+test('saving truncated printed or official values cannot inflate comparison coverage',()=>{
+  const s={slot_id:'A',advertiser:'見本',applicable_fields:['address'],
+    original_text:'見本市中央1-1 見本ビル5F'};
+  const fact={slot_id:'A',field:'address',status:'verified',printed_value:'見本市中央1-1',
+    official_value:'見本市中央1-1',sources:[{...evidence,claim:'住所 見本市中央1-1 見本ビル5F'}]};
+  const r=auditCoverage([s],[fact]);
+  assert.equal(r.complete,false);
+  assert.equal(r.coverage.compared_fields,0);
+  assert.ok(r.errors.some(e=>e.code==='partial_printed_value'));
+  assert.ok(r.errors.some(e=>e.code==='partial_official_value'));
+  const full={...fact,printed_value:s.original_text,official_value:s.original_text};
+  assert.equal(auditCoverage([s],[full]).complete,true);
+});
