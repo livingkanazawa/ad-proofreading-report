@@ -2,7 +2,7 @@
 const {execFile} = require('node:child_process');
 const path = require('node:path');
 const {proofread} = require('./proofread');
-const {FIELDS, compareField, attachCoverageAudit, phoneDigits, unscopedMultiTarget} = require('./coverage-audit');
+const {FIELDS, compareField, attachCoverageAudit, phoneDigits, unscopedMultiTarget, partialFieldValue} = require('./coverage-audit');
 
 function worker(slots, allowed, key) {
   return new Promise((resolve,reject) => {
@@ -111,7 +111,7 @@ function draft(review, entries) {
         }
       }
       Object.assign(check,{status:'insufficient_evidence',sources});
-      if (!printed || !slot.original_text.includes(printed) || unscopedMultiTarget(slot,field,check.target_id)) continue;
+      if (!printed || !slot.original_text.includes(printed) || unscopedMultiTarget(slot,field,check.target_id) || partialFieldValue(slot,field,printed)) continue;
       check.printed_value = printed;
       if (compareField(field,printed,value) !== 'discrepancy') continue;
       report.items.push({category:field,slot_id:slot.slot_id,page:slot.page,bbox:slot.bbox,

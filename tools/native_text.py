@@ -98,3 +98,140 @@ def reconstruct_native_lines(raw_lines):
     else:
         lines.sort(key=lambda f: min(f["fragment_indices"]))
     return lines, fragments, len(edges)
+
+
+def partition_native_lines(raw_lines, boxes):
+    """Assign glyphs once, by their page geometry rather than PDF clip bounds.
+
+    Vertical DTP glyph boxes often extend below the visible ink. Use an
+    upstream quarter-height anchor only for actual upright vertical writing.
+    Preserve any ambiguous/unassigned ink separately; never copy a glyph into
+    both ad frames or claim a boundary assignment is visually verified.
+    """
+    from collections import defaultdict
+    from itertools import groupby
+
+    framed = {'frame', 'compound_frame', 'rules'}
+    rects = list(boxes)
+    assigned = defaultdict(list)
+    recovered = defaultdict(int)
+    unassigned = []
+    ambiguous_count = 0
+
+    def contains(rect, x, y):
+        return rect[0] <= x <= rect[2] and rect[1] <= y <= rect[3]
+
+    def ratio(a, b):
+        area = (a[2]-a[0]) * (a[3]-a[1])
+        if area <= 0:
+            return 0
+        return (max(0, min(a[2],b[2])-max(a[0],b[0])) *
+                max(0, min(a[3],b[3])-max(a[1],b[1]))) / area
+
+    def owner(char, vertical):
+        b = char['bbox']
+        x0,y0,x1,y1 = b
+        x, cy = (x0+x1)/2, (y0+y1)/2
+        y = y0+.25*(y1-y0) if vertical else cy
+        minimum = .25 if vertical else .4
+        anchored = [r for r in rects if contains(r,x,y) and ratio(b,r) >= minimum]
+        strong = [r for r in anchored if framed.intersection(boxes[r])]
+        choices = strong or anchored
+        if len(choices) != 1:
+            return None, bool(choices)
+        r, = choices
+        # If the glyph is centered in another genuine frame, retain it as
+        # ambiguous rather than deciding between two advertisers.
+        other_frames = [q for q in rects if q != r and framed.intersection(boxes[q])
+                        and contains(q,x,cy) and ratio(b,q) >= .25]
+        if other_frames:
+            return None, True
+        if ratio(b,r) < .8:
+            recovered[r] += 1
+        return r, False
+
+    def build(line, glyphs):
+        bounds = [g[1]['bbox'] for g in glyphs]
+        spans = []
+        for _, chunk in groupby(glyphs,key=lambda g:g[0]):
+            group = list(chunk)
+            spans.append({'text': ''.join(g[1]['c'] for g in group), 'size': group[0][2]})
+        return {'bbox': [min(b[0] for b in bounds), min(b[1] for b in bounds),
+                         max(b[2] for b in bounds), max(b[3] for b in bounds)],
+                'wmode':line['wmode'], 'dir':line['dir'], 'spans':spans}
+
+    for line in raw_lines:
+        upright = (line['wmode'] == 1 and line['dir'][1] > .7 and abs(line['dir'][0]) < .3)
+        glyphs = []
+        for si, span in enumerate(line['spans']):
+            for char in span.get('chars', []):
+                r, ambiguous = owner(char, upright)
+                ambiguous_count += int(ambiguous and not char['c'].isspace())
+                glyphs.append((r, (si, char, span['size']), ambiguous))
+        # Split only at real region boundaries, preserving consecutive glyphs
+        # in each raw line and every original code point.
+        for (r, ambiguous), chunk in groupby(glyphs, key=lambda g:(g[0],g[2])):
+            group = [g[1] for g in chunk]
+            if r is not None:
+                assigned[r].append(build(line,group))
+            elif any(not g[1]['c'].isspace() for g in group):
+                unassigned.append((build(line,group),ambiguous))
+
+    return assigned, recovered, unassigned, ambiguous_count
+
+
+def gapped_organization_candidates(lines, name_pattern, contact_pattern):
+    """Suggest a separated vertical organization name without rewriting ink.
+
+    Only one geometrically aligned, unambiguous run with an explicit legal
+    form is eligible. A gap must remain flagged for paper verification.
+    """
+    import re
+    legal = re.compile(r'株式会社|有限会社|合同会社|合資会社|合名会社|税理士法人|弁護士法人|司法書士法人|行政書士法人|社会福祉法人|一般社団法人|公益社団法人|医療法人|学校法人|公益財団法人|一般財団法人')
+    alphabet = re.compile(r'^[\u3400-\u9fff\U00020000-\U000323af\u3040-\u30ff々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９・＆&（）() \t　]+$')
+    eligible = [(i,l) for i,l in enumerate(lines)
+                if l.get('vertical') and l.get('ambiguous_vertical') and l['text'].strip()
+                and alphabet.fullmatch(l['text']) and not contact_pattern.search(l['text'])]
+    out = []
+    for i, lead in eligible:
+        # Include the legal form only once; never combine two legal entities.
+        if len(legal.findall(lead['text'])) != 1:
+            continue
+        x0,y0,x1,y1 = lead['bbox']
+        w = x1-x0
+        if w <= 0:
+            continue
+        related = []
+        competing_legal_form = False
+        for j, other in eligible:
+            if i == j:
+                continue
+            a,b,c,d = other['bbox']; v=c-a
+            if v<=0 or not .6 <= v/w <= 1.65:
+                continue
+            if max(0,min(x1,c)-max(x0,a)) < .8*min(w,v):
+                continue
+            if (abs(x0-a) > .18*min(w,v) and
+                abs((x0+x1-a-c)/2) > .28*min(w,v)):
+                continue
+            gap = max(b-y1,y0-d)
+            if -.45*min(w,v) <= gap <= 6*max(w,v):
+                if legal.search(other['text']):
+                    competing_legal_form = True
+                    continue
+                if (re.fullmatch(r'[0-9０-９〇○零一二三四五六七八九十百千]+', other['text'].strip()) or
+                    re.search(r'(?:支店|営業所|支社|事務所|本社|本店|会長|社長|支店長|代表取締役)$',other['text'])):
+                    continue
+                if (lead['text'].strip().startswith(legal.search(lead['text'])[0]) and b>y0 or
+                    lead['text'].strip().endswith(legal.search(lead['text'])[0]) and b<y0):
+                    related.append((j,other))
+        # An ambiguous group of three or more fragments remains unassembled.
+        if competing_legal_form or len(related)!=1:
+            continue
+        j,other=related[0]
+        order=sorted([(i,lead),(j,other)],key=lambda p:p[1]['bbox'][1])
+        value=''.join(''.join(l['text'].split()) for _,l in order)
+        if name_pattern.fullmatch(value) and not contact_pattern.search(value):
+            out.append({'value':value,'line_indices':[k for k,_ in order],
+                        'status':'visual_review_required'})
+    return out

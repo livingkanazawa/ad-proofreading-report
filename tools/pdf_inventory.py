@@ -17,13 +17,13 @@ import json
 from pathlib import Path
 
 if __package__:
-    from .layout import names, proposals, trade_names, frame_rectangles
-    from .native_text import reconstruct_native_lines
+    from .layout import names, proposals, trade_names, frame_rectangles, NAME, CONTACT
+    from .native_text import reconstruct_native_lines, partition_native_lines, gapped_organization_candidates
 else:
     import sys
     sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from layout import names, proposals, trade_names, frame_rectangles
-    from native_text import reconstruct_native_lines
+    from layout import names, proposals, trade_names, frame_rectangles, NAME, CONTACT
+    from native_text import reconstruct_native_lines, partition_native_lines, gapped_organization_candidates
 
 
 def vertical_words(page):
@@ -100,6 +100,13 @@ def enrich(candidate, page, rect, ocr):
         readings.sort(key=heading_quality, reverse=True)
     options = names(native_names + [line for r in readings for line in r["lines"]] + other["lines"])
     flags = []
+    # A deliberately tracked provisional candidate, never a replacement for
+    # native text. At most one continuation is accepted for each legal name.
+    repairs = gapped_organization_candidates(candidate["lines"], NAME, CONTACT)
+    candidate["gapped_identity_candidates"] = repairs
+    if repairs:
+        flags.append("native_gapped_identity")
+        options = list(dict.fromkeys(options + [r["value"] for r in repairs]))
     if not options:
         options = trade_names(native_names) or trade_names(preferred["lines"])
         if options:
@@ -138,22 +145,34 @@ def regions(page, number, ocr):
     for image in page.get_image_info():
         add(image["bbox"], "image")
     boxes, warnings = proposals(page, boxes)
-    # Recover small/light native lines missed by the raster threshold.
-    for word in page.get_text("words"):
-        word_box = fitz.Rect(word[:4]) & bounds
-        if word_box.is_empty or any((word_box & fitz.Rect(key)).get_area() >= .8*word_box.get_area()
-                                   for key in boxes):
+    # Read native glyphs once. A word/clip bbox can extend outside the
+    # printed frame even though its visible vertical glyph is inside it.
+    raw = page.get_text("rawdict", flags=fitz.TEXTFLAGS_RAWDICT & ~fitz.TEXT_PRESERVE_IMAGES)
+    raw_lines = [line for block in raw["blocks"] for line in block.get("lines", [])]
+    assigned, recovered, unassigned, ambiguous = partition_native_lines(raw_lines, boxes)
+    if ambiguous:
+        warnings.append({"code": "ambiguous_native_boundary", "glyph_count": ambiguous})
+    # Preserve genuinely unassigned fragments as review candidates instead
+    # of duplicating every edge glyph or silently dropping outside ink.
+    for line, conflict in unassigned:
+        rect = (fitz.Rect(line["bbox"]) + (-4,-4,4,4)) & bounds
+        if rect.is_empty:
+            warnings.append({"code": "native_fragment_outside_page", "bbox": line["bbox"]})
             continue
-        add(word_box + (-4,-4,4,4), "uncovered_text")
+        key = tuple(round(n, 2) for n in rect)
+        add(rect, "uncovered_text")
+        if conflict:
+            boxes[key].add("ambiguous_boundary")
+        assigned[key].append(line)
     if not boxes:
         add(bounds, "page")
 
     candidates = []
     for index, box in enumerate(sorted(boxes, key=lambda b: (b[1], b[0])), 1):
         rect = fitz.Rect(box)
-        # Clip native text independently because one PDF block can span two ads.
-        lines = [line for block in page.get_text("dict", clip=rect, flags=fitz.TEXTFLAGS_DICT & ~fitz.TEXT_PRESERVE_IMAGES)["blocks"]
-                 for line in block.get("lines", [])]
+        # Text has already been partitioned without clipping away the last
+        # character of a vertical name or copying it into adjacent frames.
+        lines = assigned.get(box, [])
         reconstructed, fragments, merges = reconstruct_native_lines(lines)
         candidates.append({
             "slot_id": f"P{number:03d}-S{index:04d}",
@@ -164,6 +183,9 @@ def regions(page, number, ocr):
         })
         candidate = candidates[-1]
         enrich(candidate, page, rect, ocr)
+        if recovered.get(box):
+            candidate["flags"].append("native_boundary_recovered")
+            candidate["native_boundary_glyphs"] = recovered[box]
         if merges:
             candidate["flags"].append("native_vertical_reassembled")
         if any(line["ambiguous_vertical"] for line in reconstructed):

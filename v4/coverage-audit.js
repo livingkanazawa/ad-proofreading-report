@@ -21,7 +21,7 @@ function observedFields(slot) {
     ...(FAX_LABEL.test(text) ? ['fax'] : []),
     ...(detectedAddresses(slot).length ? ['address'] : []),
     ...(URL_LABEL.test(text) ? ['url'] : []),
-    ...(['company_name','representative','title'].filter(field=>detectedIdentityValues(slot,field).length>0 || (field==='title' && detectedPeople(slot).length>0)))
+    ...(['company_name','representative','title'].filter(field=>detectedIdentityValues(slot,field).length>0 || (field==='title' && detectedTitles(slot).length>0)))
   ];
 }
 function fieldsForSlot(slot, base=FIELDS) {
@@ -205,33 +205,63 @@ function distinctValues(field,values) {
   for (const value of values) if (!out.some(v=>compareField(field,v,value)==='verified')) out.push(value);
   return out;
 }
-function detectedPeople(slot) {
-  const out=[],lines=linesOf(slot);
-  const plausibleName=name=>name.replace(/[ 　]/g,'').length>=2 && name.length<=25 &&
+function plausiblePerson(name) {
+  return typeof name==='string' && name.replace(/[ 　]/g,'').length>=2 && name.length<=25 &&
     /^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶー 　]+$/u.test(name) &&
-    !rolePrefix.test(name) && !orgName.test(name) &&
+    !rolePrefix.test(name) && !orgName.test(name) && !bareAddress(name) &&
     !/^(?:法人|の|が|を|として)/.test(name) &&
     !/(?:募集|紹介|一覧|事務所|法人|求人|就任|挨拶|あいさつ|支店|営業所|事業所|本社)$/.test(name);
+}
+// An exact two-glyph suffix is a visual transcription candidate, not a
+// license to concatenate arbitrary surrounding text. Preserve the raw ink.
+function splitTitleSuffix(lines,i) {
+  return /^[会社]$/.test(lines[i] || '') && lines[i+1]==='長' ? lines[i]+lines[i+1] : '';
+}
+function roleAt(lines,i) {
+  let role=lines[i], next=i+1;
+  if (!roleOnly.test(role)) return null;
+  if (/取締役$/.test(role)) {
+    const suffix=splitTitleSuffix(lines,next);
+    if (suffix) {role+=suffix;next+=2;}
+    else if (plausiblePerson(lines[next]) && splitTitleSuffix(lines,next+1)) {
+      role+=splitTitleSuffix(lines,next+1);
+    }
+  }
+  return {role,next};
+}
+function detectedPeople(slot) {
+  const out=[],lines=linesOf(slot);
   function add(role,name) {
-    if (plausibleName(name) && !out.some(x=>compareField('representative',x.name,name)==='verified' && x.role===role)) out.push({name,role});
+    if (plausiblePerson(name) && !out.some(x=>compareField('representative',x.name,name)==='verified' && x.role===role)) out.push({name,role});
   }
   for (let i=0;i<lines.length;i++) {
     const line=lines[i];
     if (line.length>100 || orgName.test(line)) continue;
-    if (roleOnly.test(line)) {
-      // Some vertical transcriptions retain the title and person on separate
-      // lines. Only join the specific split 会長/社長 suffix, never arbitrary words.
-      let role=line,j=i+1;
-      if (/取締役$/.test(role) && /^[会社]$/.test(lines[j] || '') && lines[j+1]==='長') {
-        role+=lines[j]+lines[j+1];j+=2;
-      }
-      if (lines[j]) add(role,lines[j]);
+    const title=roleAt(lines,i);
+    if (title) {
+      add(title.role,lines[title.next]);
+      continue;
+    }
+    // "会" and "長氏名" can be separately positioned vertical glyphs.
+    if (/^[会社]$/.test(line) && /^長/.test(lines[i+1]||'') && plausiblePerson(lines[i+1].slice(1))) {
+      // Do not introduce a second role for a preceding split director title.
+      if (!(i>0 && /取締役$/.test(lines[i-1]))) add(line+'長',lines[i+1].slice(1));
       continue;
     }
     const m=line.match(personLine);
     if (m) add(m[1].trim(),m[2].trim());
   }
   return out;
+}
+function detectedTitles(slot) {
+  const lines=linesOf(slot), titles=detectedPeople(slot).map(p=>p.role);
+  for (let i=0;i<lines.length;i++) {
+    const title=roleAt(lines,i);
+    if (title) titles.push(title.role);
+    else if (/^[会社]$/.test(lines[i]) && lines[i+1]==='長' &&
+      !/取締役$/.test(lines[i-1]||'') && !(plausiblePerson(lines[i-1])&&/取締役$/.test(lines[i-2]||''))) titles.push(lines[i]+'長');
+  }
+  return distinctValues('title',titles);
 }
 function detectedIdentityValues(slot,field) {
   if (field==='representative') return distinctValues(field,detectedPeople(slot).map(x=>x.name));
@@ -343,10 +373,15 @@ function partialFieldValue(slot,field,value) {
   if (!nonempty(value) || !nonempty(slot.original_text)) return false;
   let candidates;
   if (field==='address') candidates=detectedAddresses(slot).map(p=>p.value);
-  else if (field==='title') candidates=detectedPeople(slot).map(p=>p.role);
+  else if (field==='title') candidates=detectedTitles(slot);
   else if (['company_name','representative'].includes(field)) candidates=detectedIdentityValues(slot,field);
   else if (field==='url') candidates=detectedContactValues(slot,field);
   else return false;
+  // A full visually proposed gapped name is not proof by itself, but a
+  // shorter fragment must not be promoted as the complete printed name.
+  if (field==='company_name' && slot.flags?.includes('native_gapped_identity') &&
+      nonempty(slot.advertiser) && compareField(field,slot.advertiser,value)!=='verified' &&
+      slot.advertiser.replace(/\s/g,'').includes(value.trim().replace(/\s/g,''))) return true;
   if (candidates.some(v=>compareField(field,v,value)==='verified')) return false;
   const short=value.trim();
   return candidates.some(v=>v.trim()!==short && v.includes(short));
@@ -637,4 +672,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue };

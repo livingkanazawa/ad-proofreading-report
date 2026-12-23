@@ -464,3 +464,24 @@ test('street-only comparison cannot certify a printed or sourced building contin
   assert.ok(r.errors.some(e=>e.code==='partial_official_value'));
   assert.equal(auditCoverage([slot],[{...fact,printed_value:text,official_value:text}]).complete,true);
 });
+
+test('split vertical titles retain the chairman or president suffix and reject a partial fact',()=>{
+  const {detectedPeople,detectedTitles,partialFieldValue,observedFields}=require('../v4/coverage-audit');
+  for(const text of ['代表取締役\n社\n長\n見本太郎','代表取締役\n見本太郎\n社\n長']) {
+    const s={original_text:text};
+    assert.deepEqual(detectedPeople(s),[{name:'見本太郎',role:'代表取締役社長'}]);
+    assert.deepEqual(detectedTitles(s),['代表取締役社長']);
+    assert.equal(partialFieldValue(s,'title','代表取締役'),true);
+  }
+  assert.deepEqual(detectedPeople({original_text:'会\n長見本太郎'}),[{name:'見本太郎',role:'会長'}]);
+  assert.deepEqual(detectedPeople({original_text:'代表取締役\n見本市中央町一丁目'}),[]);
+  assert.ok(observedFields({original_text:'代表取締役'}).includes('title'));
+});
+
+test('a visually flagged gapped advertising name cannot certify its shortened fragment',()=>{
+  const {partialFieldValue}=require('../v4/coverage-audit');
+  const s={advertiser:'株式会社架空見本',original_text:'株式会社架空見\n本',
+    flags:['native_gapped_identity']};
+  assert.equal(partialFieldValue(s,'company_name','株式会社架空見'),true);
+  assert.equal(partialFieldValue({...s,original_text:'株式会社架空見本'},'company_name','株式会社架空見本'),false);
+});

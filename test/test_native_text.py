@@ -56,3 +56,65 @@ class NativeTextTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class BoundaryAndGappedNameTests(unittest.TestCase):
+    def test_vertical_boundary_glyph_is_owned_once_and_horizontal_conflict_is_retained(self):
+        from tools.native_text import partition_native_lines
+        def raw(text,b,wmode=1,direction=(0,1)):
+            return {'bbox':b,'dir':direction,'wmode':wmode,
+                    'spans':[{'size':10,'chars':[{'c':text,'bbox':b,'origin':(b[0],b[3])}]}]}
+        a=(0,0,60,100); b=(0,110,60,210)
+        boxes={a:{'compound_frame'},b:{'compound_frame'}}
+        lines,recovered,orphan,ambiguous=partition_native_lines([
+            raw('建',(10,96,20,106)),raw('隣',(10,120,20,130)),
+            raw('外',(80,50,90,60),0,(1,0))],boxes)
+        self.assertEqual([line['spans'][0]['text'] for line in lines[a]],['建'])
+        self.assertEqual([line['spans'][0]['text'] for line in lines[b]],['隣'])
+        self.assertEqual(recovered[a],1)
+        self.assertEqual(orphan[0][0]['spans'][0]['text'],'外')
+        self.assertEqual(ambiguous,0)
+        # Anchor and center in different adjoining frames: do not guess.
+        b=(0,100,60,200)
+        lines,_,orphans,ambiguous=partition_native_lines([raw('境',(10,96,20,108))],{a:{'frame'},b:{'frame'}})
+        self.assertFalse(lines)
+        self.assertEqual(ambiguous,1)
+        self.assertTrue(orphans[0][1])
+
+    def test_gapped_legal_name_candidate_preserves_unmodified_native_lines(self):
+        from tools.native_text import gapped_organization_candidates
+        from tools.layout import NAME, CONTACT
+        def suggestions(raw):
+            lines,_,_=reconstruct_native_lines(raw)
+            return lines,gapped_organization_candidates(lines,NAME,CONTACT)
+        lines,candidates=suggestions([fragment("株式会社見",40,5,10,50),fragment("本",40,100)])
+        self.assertEqual([l['text'] for l in lines],['株式会社見','本'])
+        self.assertEqual(candidates,[{'value':'株式会社見本','line_indices':[0,1],'status':'visual_review_required'}])
+        _,candidates=suggestions([fragment("株式会社見",40,5,10,50),fragment("本",60,100)])
+        self.assertEqual(candidates,[])
+        _,candidates=suggestions([fragment("株式会社見",40,5,10,50),fragment("本",40,100),fragment("有限会社別",40,125,10,50)])
+        self.assertEqual(candidates,[])
+
+    def test_generated_vertical_pdf_recovers_last_glyph_without_extra_ad(self):
+        from pathlib import Path
+        import tempfile
+        import fitz
+        from tools.pdf_inventory import extract_inventory
+        with tempfile.TemporaryDirectory() as directory, fitz.open() as doc:
+            path=Path(directory)/'vertical.pdf'
+            p=doc.new_page(width=150,height=310)
+            p.draw_rect((10,10,120,150))
+            p.draw_rect((10,165,120,300))
+            p.insert_font(fontname='japan',wmode=1)
+            # The last glyph metric box extends below the upper frame.
+            p.insert_text((80,20),'株式会社見',fontname='japan',fontsize=14)
+            p.insert_text((80,131.5),'本',fontname='japan',fontsize=14)
+            p.insert_text((80,180),'株式会社別',fontname='japan',fontsize=14)
+            doc.save(path)
+            page=extract_inventory(path)['pages'][0]
+            self.assertEqual(len(page['slot_candidates']),2)
+            first,second=page['slot_candidates']
+            self.assertIn('native_boundary_recovered',first['flags'])
+            self.assertIn('株式会社見本',first['advertiser_candidates'])
+            self.assertIn('株式会社別',second['advertiser_candidates'])
+            self.assertNotIn('本',''.join(l['text'] for l in second['lines']))
