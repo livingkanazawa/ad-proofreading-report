@@ -43,6 +43,7 @@ def generate(root, seed=None):
     labels = list(FIELDS)*3 + [None]*9
     rng.shuffle(labels)
     ads, catalog = [], {}
+    address_cases = 0
     with fitz.open() as doc:
         for i, field in enumerate(labels):
             if i % 4 == 0:
@@ -73,12 +74,24 @@ def generate(root, seed=None):
                 printed[field] = f'架空市緑町{n+1}-12-3'
             elif field == 'phone':
                 printed[field] = f'099-123-{tail+1}'
+            # Exercise separately printed building/floor lines on all cases.
+            # Alternate between a street error and a floor-only error to ensure
+            # the shortened street cannot hide a seeded building discrepancy.
+            floor = 2 + i % 4
+            official['address'] += f' 架空ビル{floor}階'
+            if field == 'address':
+                address_cases += 1
+            if field == 'address' and address_cases % 2:
+                printed['address'] = f'架空市緑町{n}-12-3'
+                printed['address'] += f'\n架空ビル{floor+1}F'
+            else:
+                printed['address'] += f'\n架空ビル{floor}F'
             # All seeded address mismatches, plus random other frames, omit
             # the address label just as compact newspaper ads often do.
             address_line = printed['address'] if field == 'address' or rng.randrange(2) else '住所 '+printed['address']
             phone_line = printed['phone'] if field == 'phone' or rng.randrange(2) else '電話（代表） '+printed['phone']
             lines = [printed['company_name'], printed['title']+' '+printed['representative'],
-                     address_line, phone_line, '合成検証専用']
+                     *address_line.splitlines(), phone_line, '合成検証専用']
             for j,line in enumerate(lines):
                 page.insert_text((x+12,y+32+j*35), line, fontname='japan', fontsize=15 if j==0 else 12)
             url = f'https://fixture-{i}.invalid/company'

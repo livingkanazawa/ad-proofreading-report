@@ -170,25 +170,60 @@ _NON_ADDRESS = re.compile(r'電話|FAX|ファックス|https?:|会場|開催|入
 _OFFICE_LABEL = re.compile(r'^(?:本社|本店|本部|[\w々ヶー]{0,20}(?:支店|支社|支所|営業所|事業所|事務所|工場))(?:住所|所在地)?$|^(?:住所|所在地)$')
 
 
+_BUILDING_LINE = re.compile(
+    r'^(?=.{2,80}$)(?!.*(?:電話|FAX|https?:|募集|開催|会場|受付|円|[。！？!]|株式会社|有限会社|法人|代表|支店|営業所))'
+    r'(?:[\u3400-\u9fff\u3040-\u30ff々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９・＆&（）() \t　-]*'
+    r'(?:ビル(?:ディング)?|タワー|マンション|ハイツ|棟|ガーデン|コーポ|レジデンス|センター|プラザ|メゾン|パレス|アパート)'
+    r'[\u3400-\u9fff\u30a0-\u30ff々ヶーA-Za-zＡ-Ｚａ-ｚ]{0,12}'
+    r'(?:[ \t　]*[0-9０-９〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室|号))?'
+    r'|[0-9０-９〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室))$')
+_ATTACHED_OFFICE = re.compile(
+    r'^(本社|本店|本部|住所|所在地|[\w々ヶー]{0,20}?(?:支店|支社|支所|営業所|事業所|事務所|工場))'
+    r'(?:所在地|住所)?[ \t　：:]*(.+)$')
+
+
+def _bare_address(line):
+    value = re.sub(r'^〒[0-9０-９]{3}[-－‐ー]?[0-9０-９]{4}[ \t　]*', '', line)
+    if (len(value) <= 120 and _BARE_LOCALITY.match(value) and _BARE_NUMBER.search(value)
+            and not re.search(r'[。！？!／/]', value) and not _NON_ADDRESS.search(value)):
+        return value
+    return None
+
+
 def printed_addresses(text):
     candidates = set()
+    consumed = set()
     lines = [line.strip() for line in text.splitlines() if line.strip()]
+
+    def extend(value, index):
+        for j in range(index + 1, min(len(lines), index + 3)):
+            if not _BUILDING_LINE.fullmatch(lines[j]):
+                break
+            value += '\n' + lines[j]
+            consumed.add(j)
+        return value
+
     for i, line in enumerate(lines):
+        if i in consumed:
+            continue
         inline = re.match(r'^([^ \t　：:]{1,30})[ \t　：:]+(.+)$', line)
         if inline and _OFFICE_LABEL.fullmatch(inline[1]):
-            candidates.add(inline[2].strip())
+            candidates.add(extend(inline[2].strip(), i))
             continue
-        if _OFFICE_LABEL.fullmatch(line) and i+1 < len(lines):
-            next_line=lines[i+1]
-            if _BARE_LOCALITY.match(next_line) and _BARE_NUMBER.search(next_line):
-                candidates.add(next_line)
+        if _OFFICE_LABEL.fullmatch(line) and i + 1 < len(lines):
+            if _bare_address(lines[i + 1]):
+                candidates.add(extend(lines[i + 1], i + 1))
+                consumed.add(i + 1)
             continue
-        if i and re.match(r'^(?:会場|開催場所|集合場所|アクセス|地図)(?:[：:]|$)', lines[i-1]):
+        attached = _ATTACHED_OFFICE.match(line)
+        if attached and _bare_address(attached[2]):
+            candidates.add(extend(attached[2], i))
             continue
-        value=re.sub(r'^〒[0-9０-９]{3}[-－‐ー]?[0-9０-９]{4}[ \t　]*','',line)
-        if (len(value)<=120 and _BARE_LOCALITY.match(value) and _BARE_NUMBER.search(value)
-                and not re.search(r'[。！？!／/]',value) and not _NON_ADDRESS.search(value)):
-            candidates.add(value)
+        if i and re.match(r'^(?:会場|開催場所|集合場所|アクセス|地図)(?:[：:]|$)', lines[i - 1]):
+            continue
+        value = _bare_address(line)
+        if value:
+            candidates.add(extend(value, i))
     return candidates
 
 
@@ -212,7 +247,7 @@ def printed_values(text):
                 values['representative'].add(parts[2])
             elif re.fullmatch(r'(?:株式会社|有限会社|合同会社).+|.+(?:株式会社|有限会社|合同会社)', line):
                 values['company_name'].add(line)
-    values['address'].update(printed_addresses(text))
+    values['address'] = printed_addresses(text)
     values['phone'] = set(printed_phones(text).values())
     return {k:next(iter(v)) for k,v in values.items() if len(v)==1}
 

@@ -435,3 +435,32 @@ test('qualified and standalone formatted phones are checked without counting FAX
   }
   assert.ok(!observedFields({original_text:'電話相談'}).includes('phone'));
 });
+
+test('adjacent building and floor lines stay with their street address; independent offices stay separate',()=>{
+  const {detectedAddresses,partialFieldValue,compareField}=require('../v4/coverage-audit');
+  const hq='見本市緑町15番32号\n見本ガーデン303号';
+  const branch='見本市北町2-5-23\n見本ビル\n二F';
+  const s={slot_id:'S',advertiser:'見本',original_text:'本社'+hq+'\n北町営業所'+branch};
+  assert.deepEqual(detectedAddresses(s).map(p=>[p.label,p.value]),[['本社',hq],['北町営業所',branch]]);
+  assert.equal(compareField('address',hq,'見本市緑町十五番三二号 見本ガーデン三〇三号'),'verified');
+  assert.equal(compareField('address',hq,'見本市緑町十五番三二号 見本ガーデン304号'),'discrepancy');
+  assert.equal(compareField('address',branch,'見本市北町2丁目5番23号 見本ビル2階'),'verified');
+  assert.equal(compareField('address',branch,'見本市北町2丁目5番23号 見本ビル3階'),'discrepancy');
+  assert.equal(partialFieldValue(s,'address','見本市緑町15番32号'),true);
+  assert.equal(partialFieldValue(s,'address',hq),false);
+  assert.deepEqual(detectedAddresses({original_text:'見本市緑町1-2\n見本市北町123号'}).map(p=>p.value),['見本市緑町1-2','見本市北町123号']);
+  assert.deepEqual(detectedAddresses({original_text:'見本市緑町1-2\n会場\n見本市北町123号'}).map(p=>p.value),['見本市緑町1-2']);
+});
+
+test('street-only comparison cannot certify a printed or sourced building continuation',()=>{
+  const text='見本市中央1-1\n見本ビル五F';
+  const slot={slot_id:'A',advertiser:'見本',applicable_fields:['address'],original_text:text};
+  const fact={slot_id:'A',field:'address',status:'verified',printed_value:'見本市中央1-1',
+    official_value:'見本市中央1-1',sources:[{...evidence,claim:'住所 '+text}]};
+  const r=auditCoverage([slot],[fact]);
+  assert.equal(r.complete,false);
+  assert.equal(r.coverage.compared_fields,0);
+  assert.ok(r.errors.some(e=>e.code==='partial_printed_value'));
+  assert.ok(r.errors.some(e=>e.code==='partial_official_value'));
+  assert.equal(auditCoverage([slot],[{...fact,printed_value:text,official_value:text}]).complete,true);
+});

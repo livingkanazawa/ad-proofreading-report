@@ -32,3 +32,13 @@ class PrintedContactsTests(unittest.TestCase):
         self.assertEqual(printed_phones('電話（代表）: 076-123-4567\n076-123-4568\nFAX\n076-123-4569'),
                          {'0761234567':'076-123-4567', '0761234568':'076-123-4568'})
         self.assertEqual(printed_phones('FAX\n076-123-4569\n〒123-4567\n2026-12-23\n0123456789'), {})
+
+    def test_multiline_building_address(self):
+        from tools.official import printed_addresses
+        hq = '見本市緑町15番32号\n見本ガーデン303号'
+        branch = '見本市北町2-5-23\n見本ビル\n二F'
+        self.assertEqual(printed_values('住所：' + hq)['address'], hq)
+        self.assertEqual(printed_addresses('本社' + hq + '\n北町営業所' + branch), {hq, branch})
+        self.assertNotIn('address', printed_values('本社' + hq + '\n北町営業所' + branch))
+        self.assertEqual(printed_addresses('見本市緑町1-2\n見本市北町123号'), {'見本市緑町1-2', '見本市北町123号'})
+        self.assertEqual(printed_addresses('見本市緑町1-2\n会場\n見本市北町123号'), {'見本市緑町1-2'})

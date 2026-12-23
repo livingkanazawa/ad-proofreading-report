@@ -140,14 +140,14 @@ function addressParts(value) {
   const sep = '[‐‑－−―ー─│｜|–—-]';
   const suffix = '(.*)$';
   const rules = [
-    [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地)?('+num+')号'+suffix), ['丁目','番','号']],
+    [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地)?('+num+')(?:号)?'+suffix), ['丁目','番','号']],
     [new RegExp('^(.*?)('+num+')丁目('+num+')'+sep+'('+num+')'+suffix), ['丁目','','']],
     [new RegExp('^(.*?)('+num+')丁目('+num+')番(?:地|地号)?'+suffix), ['丁目','番']],
     [new RegExp('^(.*?)('+num+')丁目('+num+')'+suffix), ['丁目','']],
-    [new RegExp('^(.*?)('+num+')番(?:地)?('+num+')号'+suffix), ['番','号']],
+    [new RegExp('^(.*?)('+num+')番(?:地)?('+num+')(?:号)?'+suffix), ['番','号']],
     [new RegExp('^(.*?)('+num+')'+sep+'('+num+')'+sep+'('+num+')'+suffix), ['','','']],
     [new RegExp('^(.*?)('+num+')'+sep+'('+num+')'+suffix), ['','']],
-    [new RegExp('^(.*?)('+num+')番地$'), ['番'], true],
+    [new RegExp('^(.*?)('+num+')番地'+suffix), ['番']],
     [new RegExp('^(.*?)('+num+')$'), [''], true]
   ];
   for (const [pattern, units, terminal] of rules) {
@@ -254,9 +254,13 @@ function bareAddress(line) {
     !/(?:電話|FAX|ファックス|https?:|会場|開催|入場|受付|申込|募集|アクセス|徒歩|分以内|円|年[度月]|月[0-9０-９一二三四五六七八九十]+日)/i.test(value)
     ? value : null;
 }
+// An explicit building or room line directly following a street address
+// is part of the same address, not a second office. Do not join free prose.
+const buildingLine = /^(?=.{2,80}$)(?!.*(?:電話|FAX|https?:|募集|開催|会場|受付|円|[。！？!]|株式会社|有限会社|法人|代表|支店|営業所))(?:(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９〇○零一二三四五六七八九十百千・ー＆&（）() \t　-]*(?:ビル(?:ディング)?|タワー|マンション|ハイツ|棟|ガーデン|コーポ|レジデンス|センター|プラザ|メゾン|パレス|アパート)(?:[\p{Script=Han}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ]{0,12})?)(?:[ \t　]*[0-9０-９〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室|号))?|[0-9０-９〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室))$/u;
+const attachedOffice = /^(本社|本店|本部|住所|所在地|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{1,20}?(?:支店|支社|支所|営業所|事業所|事務所|工場))((?:所在地|住所)?)[ \t　：:]*(.+)$/u;
 function detectedAddresses(slot) {
-  const lines=linesOf(slot),out=[];
-  const looksLikeAddress=v=>v.length<=120 && /[都道府県市区町村郡]/.test(v) &&
+  const lines=linesOf(slot),out=[],consumed=new Set();
+  const looksLikeAddress=v=>v.length<=200 && /[都道府県市区町村郡]/.test(v) &&
     /[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|区|[‐‑－−―ー─│｜|–—-]|$)/.test(v) &&
     !/[。！？!]/.test(v) && !/(?:電話|FAX|ファックス|https?:\/\/)/i.test(v);
   function add(label,value) {
@@ -270,13 +274,33 @@ function detectedAddresses(slot) {
     if (matching<0) out.push({label,value,generic});
     else if (out[matching].generic && !generic) out[matching]={label,value,generic};
   }
+  function extend(value,index) {
+    for(let j=index+1;j<=index+2 && j<lines.length;j++){
+      const next=lines[j];
+      if (!buildingLine.test(next)) break;
+      // Avoid inventing a contiguous string across non-adjacent PDF fragments.
+      // A reviewer must still confirm geometric association from the paper.
+      value+='\n'+next;
+      consumed.add(j);
+    }
+    return value;
+  }
   for (let i=0;i<lines.length;i++) {
+    if(consumed.has(i)) continue;
     const line=lines[i];
     const inline=line.match(/^([^ \t　：:]{1,30})[ \t　：:]+(.+)$/);
-    if (inline) add(inline[1],inline[2]);
-    if (officeLabel.test(line) && lines[i+1]) add(line,lines[i+1]);
-    const bare=inline && officeLabel.test(inline[1]) ? null : bareAddress(line);
-    if (bare && !/^(?:会場|開催場所|集合場所|アクセス|地図)(?:[：:]|$)/.test(lines[i-1]||'')) add('住所',bare);
+    if (inline && officeLabel.test(inline[1]) && looksLikeAddress(inline[2])) {
+      add(inline[1],extend(inline[2],i));continue;
+    }
+    if (officeLabel.test(line) && lines[i+1] && looksLikeAddress(lines[i+1])) {
+      add(line,extend(lines[i+1],i+1));consumed.add(i+1);continue;
+    }
+    const attached=line.match(attachedOffice);
+    if(attached && bareAddress(attached[3])){
+      add(attached[1]+attached[2],extend(attached[3],i));continue;
+    }
+    const bare=bareAddress(line);
+    if (bare && !/^(?:会場|開催場所|集合場所|アクセス|地図)(?:[：:]|$)/.test(lines[i-1]||'')) add('住所',extend(bare,i));
   }
   return out;
 }
@@ -336,8 +360,10 @@ function unscopedMultiTarget(slot,field,targetId) {
 }
 // A building floor with an explicit suffix has an unambiguous numeric value.
 function buildingTail(value) {
-  return japaneseSpacing(normalizeLatin(value.trim())).replace(/([0-9〇○零一二三四五六七八九十百千]+)[ 　]*(?:階|[FＦ])$/u,
-    (all,num)=>{const n=addressNumber(num);return n===null?all:n+'階';});
+  return japaneseSpacing(normalizeLatin(value.trim())).replace(/[ \t　]+(?=[0-9〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室|号)$)/u,'').replace(/([0-9〇○零一二三四五六七八九十百千]+)[ 　]*(?:階|[FＦ])$/u,
+    (all,num)=>{const n=addressNumber(num);return n===null?all:n+'階';})
+    .replace(/([0-9〇○零一二三四五六七八九十百千]+)[ 　]*(号室|号)$/u,
+      (all,num,unit)=>{const n=addressNumber(num);return n===null?all:n+unit;});
 }
 function compareField(field, printed, official) {
   if (!nonempty(printed) || !nonempty(official)) return 'unverifiable';
@@ -357,7 +383,11 @@ function compareField(field, printed, official) {
   if (['company_name','representative','title'].includes(field) && japaneseSpacing(a)===japaneseSpacing(b)) return 'verified';
   if (field==='company_name' && japaneseSpacing(normalizeLatin(a))===japaneseSpacing(normalizeLatin(b))) return 'verified';
   if (field === 'address') {
-    const x = addressParts(a), y = addressParts(b);
+    const foldBuildingLines = v => {
+      const lines=v.split(/\r?\n/).map(x=>x.trim()).filter(Boolean);
+      return lines.length>1 && lines.slice(1).every(x=>buildingLine.test(x)) ? lines.join(' ') : v;
+    };
+    const x = addressParts(foldBuildingLines(a)), y = addressParts(foldBuildingLines(b));
     if (x && y && sameAddressPrefix(x.prefix,y.prefix) && buildingTail(x.tail) === buildingTail(y.tail) &&
         x.numbers.length === y.numbers.length &&
         x.numbers.every((n,i) => n === y.numbers[i] && (!x.units[i] || !y.units[i] || x.units[i] === y.units[i]))) return 'verified';
