@@ -520,3 +520,27 @@ test('five cooperative and association headings need five independent identity c
   assert.equal(partial.coverage.expected_fields,5);
   assert.equal(partial.complete,false);
 });
+
+test('qualified headquarters and office names are separate address scopes',()=>{
+  const {detectedAddresses,officeScopes,officeContextMismatch}=require('../v4/coverage-audit');
+  const original_text='本社 見本市中央1-1\n東京本社 見本市北町2-2\n名古屋オフィス 見本市南町3-3';
+  assert.deepEqual(detectedAddresses({original_text}).map(p=>p.label),['本社','東京本社','名古屋オフィス']);
+  assert.deepEqual(officeScopes('本社\n電話番号\n099-123-4567','phone','099-123-4567'),['本社']);
+  assert.equal(officeContextMismatch({original_text},'address','見本市中央1-1','見本市北町2-2',[{...evidence,claim:'東京本社 見本市北町2-2'}]),true);
+});
+
+test('official profile headings, bilingual aliases and complete compound executive roles do not obscure the legal name or person',()=>{
+  const {detectedIdentityValues,detectedPeople,partialFieldValue}=require('../v4/coverage-audit');
+  for(const label of ['会社名','商号','正式社名']){
+    const s={original_text:label+' 株式会社見本（Sample Co., Ltd.）'};
+    assert.deepEqual(detectedIdentityValues(s,'company_name'),['株式会社見本']);
+    assert.equal(partialFieldValue(s,'company_name','株式会社見本'),false);
+    assert.equal(partialFieldValue(s,'company_name','見本'),true);
+  }
+  for(const role of ['代表取締役 社長執行役員','代表取締役 会長 兼 取締役会議長','代表取締役会長 CEO','代表取締役 フェロー']){
+    const s={original_text:role+' 青木 一郎'};
+    assert.deepEqual(detectedPeople(s),[{role,name:'青木 一郎'}]);
+    assert.equal(partialFieldValue(s,'representative','青木 一郎'),false);
+    assert.equal(partialFieldValue(s,'title','代表取締役'),true);
+  }
+});

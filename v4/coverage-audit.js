@@ -195,7 +195,7 @@ function detectedContactValues(slot,field) {
 // logo or run prose by guessing; the reviewer must enumerate all entities.
 const LEGAL_FORM='(?:株式会社|有限会社|合同会社|合資会社|合名会社|税理士法人|弁護士法人|司法書士法人|行政書士法人|医療法人|学校法人|社会福祉法人|公益社団法人|一般社団法人|公益財団法人|一般財団法人)';
 const orgName=new RegExp('^(?:'+LEGAL_FORM+'[^。！？!?,:：、]{1,55}|[^。！？!?,:：、]{1,55}'+LEGAL_FORM+'|[^。！？!?,:：、]{1,55}(?:協同組合(?:連合会)?|共済組合(?:連合会)?|信用基金協会|協会|商工会議所|信用金庫|病院|大学|財団)(?:[ 　]*(?:[^。！？!?,:：、]{1,20}(?:支店|支所|事務所|事業本部)))?)$');
-const rolePart='(?:代表取締役(?:会長|社長)?|取締役(?:会長|社長)?|代表理事|理事長|副理事長|総支配人|支店長|所長|院長|会長|社長|代表(?:税理士|弁護士|司法書士|行政書士)|公認会計士|税理士|弁護士|司法書士|行政書士)';
+const rolePart='(?:代表取締役(?:[ 　]*(?:会長(?:[ 　]*兼[ 　]*取締役会議長)?|社長(?:[ 　]*執行役員)?|フェロー))?(?:[ 　]*CEO)?|取締役(?:会長|社長)?|代表理事|理事長|副理事長|総支配人|支店長|所長|院長|会長|社長|代表(?:税理士|弁護士|司法書士|行政書士)|公認会計士|税理士|弁護士|司法書士|行政書士)';
 const rolePrefix=new RegExp('^'+rolePart);
 const roleOnly=new RegExp('^(?:'+rolePart+'[ ・　]*)+$');
 const personLine=new RegExp('^((?:'+rolePart+'[ ・　]*)+)([\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}々ヶー][\\p{Script=Han}\\p{Script=Hiragana}\\p{Script=Katakana}々ヶー 　]{1,25})$','u');
@@ -266,7 +266,12 @@ function detectedTitles(slot) {
 function detectedIdentityValues(slot,field) {
   if (field==='representative') return distinctValues(field,detectedPeople(slot).map(x=>x.name));
   if (field!=='company_name') return [];
-  const legal=distinctValues(field,linesOf(slot).filter(v=>orgName.test(v) && !/(?:電話|FAX|〒|住所|所在地|代表取締役|[0-9０-９]{3}|を運営|の皆様|よりお知らせ|について)/i.test(v)));
+  // Strip only unmistakable separated profile labels and a parenthetical
+  // English alias. They are metadata, not part of the Japanese legal name.
+  const identityLines=linesOf(slot).map(v=>v
+    .replace(/^(?:会社名|商号|法人名|企業名|正式社名|正式商号)[ 　：:]+/u,'')
+    .replace(/[ 　]*[（(](?:英語名|英文名|英訳名)?[ 　]*[A-Za-z][A-Za-z0-9 ,.&()\-]*[）)]$/u,''));
+  const legal=distinctValues(field,identityLines.filter(v=>orgName.test(v) && !/(?:電話|FAX|〒|住所|所在地|代表取締役|[0-9０-９]{3}|を運営|の皆様|よりお知らせ|について)/i.test(v)));
   if (legal.length) return legal;
   // A provisional display-name heading is still a printed identity to
   // inspect, not a reason to omit the company-name comparison entirely.
@@ -277,7 +282,7 @@ function detectedIdentityValues(slot,field) {
 // Clearly labelled addresses only. Preserve the exact office label and printed
 // value, including identical addresses at distinct explicitly named offices.
 // An unlabelled location in prose or an event venue is not an office address.
-const officeLabel = /^(?:(?:本社|本店|本部|(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20})(?:支店|支社|支所|営業所|事業所|事務所|工場)))(?:所在地|住所)?$|^(?:住所|所在地)$/u;
+const officeLabel = /^(?:(?:本社|本店|本部|(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20})(?:本社|本店|本部|支店|支社|支所|営業所|事業所|事務所|工場|オフィス)))(?:所在地|住所)?$|^(?:住所|所在地)$/u;
 // Standalone Japanese locality and house-number lines frequently omit 住所.
 // Keep this an extraction candidate: it may be a venue or a different office.
 function bareAddress(line) {
@@ -293,7 +298,7 @@ function bareAddress(line) {
 // An explicit building or room line directly following a street address
 // is part of the same address, not a second office. Do not join free prose.
 const buildingLine = /^(?=.{2,80}$)(?!.*(?:電話|FAX|https?:|募集|開催|会場|受付|円|[。！？!]|株式会社|有限会社|法人|代表|支店|営業所))(?:(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９〇○零一二三四五六七八九十百千・ー＆&（）() \t　-]*(?:ビル(?:ディング)?|タワー|マンション|ハイツ|棟|ガーデン|コーポ|レジデンス|センター|プラザ|メゾン|パレス|アパート)(?:[\p{Script=Han}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ]{0,12})?)(?:[ \t　]*[0-9０-９〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室|号))?|[0-9０-９〇○零一二三四五六七八九十百千]+(?:階|[FＦ]|号室))$/u;
-const attachedOffice = /^(本社|本店|本部|住所|所在地|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{1,20}?(?:支店|支社|支所|営業所|事業所|事務所|工場))((?:所在地|住所)?)[ \t　：:]*(.+)$/u;
+const attachedOffice = /^(本社|本店|本部|住所|所在地|[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{1,20}?(?:本社|本店|本部|支店|支社|支所|営業所|事業所|事務所|工場|オフィス))((?:所在地|住所)?)[ \t　：:]*(.+)$/u;
 function detectedAddresses(slot) {
   const lines=linesOf(slot),out=[],consumed=new Set();
   const looksLikeAddress=v=>v.length<=200 && /[都道府県市区町村郡]/.test(v) &&
@@ -371,6 +376,50 @@ function missingTitleTargets(slot) {
   const targets=(Array.isArray(slot.field_targets)?slot.field_targets:[]).filter(t=>t?.field==='title');
   return people.filter(p=>!targets.some(t=>typeof t.label==='string' &&
     compareField('representative',t.label,p.name)==='verified' && compareField('title',t.printed_value,p.role)==='verified'));
+}
+// Explicit office labels identify the owner of contact details, not merely
+// the corporate entity. Do not equate a factory's number with a head office's,
+// even at the same street address. Only use locally attached label/value pairs.
+const officeNamePattern=String.raw`[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20}?(?:本社|本店|本部|支店|支社|支所|営業所|事業所|事務所|工場|オフィス)`;
+const officeNameOnly=new RegExp('^('+officeNamePattern+')(?:所在地|住所)?$','u');
+const officePrefix=new RegExp('^('+officeNamePattern+')(?:所在地|住所)?[ \\t　：:]+','u');
+function canonicalOffice(value) {
+  if (!nonempty(value)) return null;
+  const m=value.trim().match(officeNameOnly);
+  return m ? japaneseSpacing(normalizeLatin(m[1])) : null;
+}
+function officeScopes(text,field,value) {
+  if (!nonempty(text)||!nonempty(value)||!['address','phone','fax'].includes(field)) return [];
+  const scopes=new Set();
+  const contains=line=>line.includes(value.trim()) ||
+    (field==='phone' && phoneValuesIn(line).includes(phoneDigits(value))) ||
+    (field==='fax' && faxValueIn(line,value));
+  const lines=linesOf({original_text:text});
+  for (let i=0;i<lines.length;i++) {
+    const line=lines[i], prefix=line.match(officePrefix);
+    if (contains(line) && prefix && canonicalOffice(prefix[1])) scopes.add(canonicalOffice(prefix[1]));
+    // A standalone heading immediately above a value or contact label.
+    const heading=canonicalOffice(line);
+    if (heading && lines[i+1] && (contains(lines[i+1]) ||
+        (/^(?:住所|所在地|電話(?:番号)?|代表番号|TEL|ＦＡＸ|FAX)(?:[：:]|$)/i.test(lines[i+1]) &&
+         lines[i+2] && contains(lines[i+2])))) scopes.add(heading);
+  }
+  if (field==='address') for (const p of detectedAddresses({original_text:text})) {
+    if (compareField(field,p.value,value)==='verified' && canonicalOffice(p.label)) scopes.add(canonicalOffice(p.label));
+  }
+  return [...scopes];
+}
+function officeContextMismatch(slot,field,printed,official,sources,targetLabel) {
+  const printedScopes=officeScopes(slot?.original_text,field,printed);
+  if (!printedScopes.length) return false;
+  const targetOffice=canonicalOffice(targetLabel);
+  const expected=targetOffice && printedScopes.includes(targetOffice) ? [targetOffice] : printedScopes;
+  if (expected.length!==1 || (targetOffice && !printedScopes.includes(targetOffice))) return true;
+  const claims=(sources||[]).filter(s=>validSource(s) && nonempty(official) && s.claim.includes(official.trim()));
+  // Unlabeled claims do not establish the correct office. A positively scoped
+  // source is needed; a second contradictory label also requires clarification.
+  const found=[...new Set(claims.flatMap(s=>officeScopes(s.claim,field,official)))];
+  return !found.includes(expected[0]) || found.some(scope=>scope!==expected[0]);
 }
 // Substring containment alone is not proof of a full printed value. For
 // identifiable candidates, require the complete text (allow only established
@@ -578,6 +627,8 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
           errors.push({code:'official_claim_missing',key});
         if (partialFieldValue(slots.get(check.slot_id),check.field,check.printed_value))
           errors.push({code:'partial_printed_value',key});
+        if (officeContextMismatch(slots.get(check.slot_id),check.field,check.printed_value,check.official_value,sources,target?.label))
+          errors.push({code:'office_context_mismatch',key});
         if (displayIdentityMismatch(slots.get(check.slot_id),check.field,check.printed_value,check.official_value))
           errors.push({code:'display_legal_identity_mismatch',key});
         if (nonempty(check.official_value) && !sources.some(src=>validSource(src) &&
@@ -693,4 +744,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch, officeContextMismatch, officeScopes };

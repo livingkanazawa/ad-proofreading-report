@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch } = require('./coverage-audit');
+const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch, officeContextMismatch } = require('./coverage-audit');
 
 const {validDay, japanDay, resolvePublication} = require('./publication');
 const text = z.string().max(2048);
@@ -119,6 +119,7 @@ function proofread(raw) {
               !unscopedMultiTarget(s,field,target_id) &&
               !partialFieldValue(s,field,f.printed_value) &&
               !displayIdentityMismatch(s,field,f.printed_value,f.official_value) &&
+              !officeContextMismatch(s,field,f.printed_value,f.official_value,f.sources,label) &&
               f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
                 !partialFieldValue({original_text:src.claim},field,f.official_value)) &&
               (field!=='fax' || (faxValueIn(s.original_text,f.printed_value) && f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) &&
@@ -156,6 +157,11 @@ function proofread(raw) {
                  !s.original_text.includes(f.printed_value.trim())) {
           check.status = 'insufficient_evidence';
           check.reason = '原稿転記に照合対象の印字値が見つかりません。PDF画像と転記内容を再確認してください';
+          reviewRequired.push(s.slot_id);
+        }
+        else if (officeContextMismatch(s,field,f.printed_value,f.official_value,f.sources,label)) {
+          check.status='insufficient_evidence';
+          check.reason='原稿の拠点と同じ拠点の公式住所・電話・FAXであることを確認できません。別拠点の情報で訂正しないでください';
           reviewRequired.push(s.slot_id);
         }
         else if (displayIdentityMismatch(s,field,f.printed_value,f.official_value)) {

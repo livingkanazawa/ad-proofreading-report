@@ -13,11 +13,16 @@ import ssl
 from urllib.parse import urlsplit, urljoin
 
 FIELDS = ('company_name', 'representative', 'title', 'address', 'phone')
-LABELS = {'会社名':'company_name', '商号':'company_name', '法人名':'company_name', '企業名':'company_name',
+LABELS = {'会社名':'company_name', '商号':'company_name', '法人名':'company_name', '企業名':'company_name', '正式社名':'company_name', '正式商号':'company_name',
           '代表者':'representative', '代表者名':'representative', '役職':'title',
-          '所在地':'address', '住所':'address', '本社所在地':'address',
-          '電話':'phone', '電話番号':'phone', 'TEL':'phone'}
+          '所在地':'address', '住所':'address', '本社所在地':'address', '本社':'address', '本店所在地':'address',
+          '電話':'phone', '電話番号':'phone', 'TEL':'phone', '代表電話番号':'phone', '代表番号':'phone'}
 TITLE = re.compile(r'^(代表取締役社長|代表取締役会長|代表取締役|代表理事|理事長|院長|社長)\s*(.*)$')
+# The official profile may list several representatives, spaces between title
+# components, or a bilingual company-name cell. Keep distinct values; do not
+# treat concatenated people as a single person's name.
+OFFICIAL_ROLE = re.compile(r'^(代表取締役(?:\s*(?:会長(?:\s*兼\s*取締役会議長)?|社長(?:\s*執行役員)?|フェロー))?(?:\s*CEO)?|代表理事|理事長|院長|社長)')
+LATIN_ALIAS = re.compile(r'\s*[（(](?:英語名|英文名|英訳名)?\s*[A-Za-z][A-Za-z0-9 ,.&\-()]*[）)]\s*$')
 LIMIT = 2_000_000
 
 
@@ -73,6 +78,8 @@ class Profile(HTMLParser):
             self.anchor = [dict(attrs).get('href') or '', '']
         if tag in ('tr', 'dl', 'table'):
             self.cells.append('')
+        if tag == 'br' and self.buffer is not None:
+            self.buffer.append('\n')
         if tag in ('th', 'td', 'dt', 'dd'):
             self.buffer = []
 
@@ -89,7 +96,7 @@ class Profile(HTMLParser):
             self.links.append(self.anchor)
             self.anchor = None
         elif not self.hidden and tag in ('th','td','dt','dd') and self.buffer is not None:
-            self.cells.append(' '.join(''.join(self.buffer).split()))
+            self.cells.append('\n'.join(' '.join(line.split()) for line in ''.join(self.buffer).splitlines() if line.strip()))
             self.buffer = None
 
 
@@ -112,19 +119,42 @@ def profile(html):
     parser.feed(html)
     parser.close()
     values = {f:set() for f in FIELDS}
-    for label, value in zip(parser.cells, parser.cells[1:]):
-        label = ''.join(label.split()).rstrip('：:')
+    for raw_label, raw_value in zip(parser.cells, parser.cells[1:]):
+        label = ''.join(raw_label.split()).rstrip('：:')
+        value = raw_value.strip()
         if not value or len(value) > 512:
             continue
         field = LABELS.get(label)
-        if (title := TITLE.fullmatch(label)) and not title[2]:
-            values['title'].add(label)
+        role_label = raw_label.strip().rstrip('：:')
+        if OFFICIAL_ROLE.fullmatch(role_label):
+            # "代表取締役" can be a group heading, not a person's role.
+            # If the value contains an explicit role, prefer that role.
             field = 'representative'
-        if field == 'representative' and (parts := TITLE.match(value)):
-            values['title'].add(parts[1])
-            value = parts[2]
+        if field == 'company_name':
+            value = LATIN_ALIAS.sub('', value).strip()
+        if field == 'representative':
+            # A line break may separate a name from another representative.
+            # Use full explicit roles when available; otherwise avoid joining
+            # multiple lines into one synthetic personal name.
+            people = value.splitlines()
+            for person in people:
+                person = person.strip()
+                role = OFFICIAL_ROLE.match(person)
+                if role:
+                    name = person[role.end():].strip()
+                    if name and not OFFICIAL_ROLE.search(name):
+                        values['title'].add(role[0])
+                        values['representative'].add(name)
+                elif len(people) == 1:
+                    if OFFICIAL_ROLE.fullmatch(role_label):
+                        values['title'].add(role_label)
+                    values['representative'].add(person)
+                else:
+                    # Unstructured line: cannot safely establish its role.
+                    values['representative'].add(person)
+            continue
         if field and value:
-            values[field].add(value)
+            values[field].add(value.replace('\n', ' '))
     return values
 
 

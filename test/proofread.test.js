@@ -255,3 +255,38 @@ test('proofread rejects partial strings that conceal a full building address, ti
   assert.equal(good.report.items[0].category,'address');
   assert.equal(good.report.verificationChecks.find(x=>x.field==='address').status,'discrepancy');
 });
+
+test('office-specific contacts cannot be compared using a different office or an unlabeled source',()=>{
+  const reviewedAt='2026-12-23', src=claim=>[{url:'https://example.invalid/offices',checked_at:reviewedAt,claim}];
+  const original_text='株式会社見本\n本社 見本市中央1-1\n本社 電話 099-123-4567\n本社 FAX 099-123-4568';
+  const slots=[{slot_id:'A',page:1,bbox:[0,0,100,100],advertiser:'株式会社見本',review:'approved',extraction_confidence:1,original_text}];
+  const fact=(field,printed_value,official_value,claim)=>({slot_id:'A',field,printed_value,official_value,sources:src(claim)});
+  const cases=[
+    fact('phone','099-123-4567','099-123-4569','中央工場 電話 099-123-4569'),
+    fact('fax','099-123-4568','099-123-4570','中央工場 FAX 099-123-4570'),
+    fact('address','見本市中央1-1','見本市南町2-1','東京本社 見本市南町2-1')
+  ];
+  const data={document_id:'synthetic-office-context',reviewedAt,slots,facts:cases};
+  const {auditCoverage}=require('../v4/coverage-audit');
+  for (const f of cases) {
+    const r=proofread({...data,facts:[f]});
+    assert.equal(r.report.verificationChecks.find(x=>x.field===f.field).status,'insufficient_evidence');
+    assert.equal(r.report.items.length,0);
+    const forced=auditCoverage([{...slots[0],applicable_fields:[f.field]}],[{...f,status:'discrepancy'}]);
+    assert.ok(forced.errors.some(e=>e.code==='office_context_mismatch'));
+  }
+  let report=proofread({...data,publication_date:'2027-01-01'}).report;
+  assert.equal(report.items.length,0);
+  for (const f of cases) {
+    f.sources=src(f.sources[0].claim.replace(/中央工場|東京本社/,'本社'));
+  }
+  report=proofread(data).report;
+  assert.equal(report.items.length,3);
+  assert.equal(report.audit_v4.coverage.compared_fields,3);
+  cases[0].sources=src('電話 099-123-4569');
+  report=proofread(data).report;
+  assert.equal(report.verificationChecks.find(x=>x.field==='phone').status,'insufficient_evidence');
+  cases[0].sources=src('本社\n電話番号\n099-123-4569');
+  report=proofread(data).report;
+  assert.equal(report.verificationChecks.find(x=>x.field==='phone').status,'discrepancy');
+});

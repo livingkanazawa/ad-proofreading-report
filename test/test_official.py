@@ -143,3 +143,28 @@ class OfficialTests(unittest.TestCase):
             data = prepare(path)
             self.assertTrue(any('uncovered_text' in s['flags'] and '株式会社見本' in s['original_text']
                                 for s in data['slots']))
+
+class ProfileVariantsTests(unittest.TestCase):
+    def test_bilingual_company_and_representative_list(self):
+        from tools.official import profile
+        data = profile('''
+        <dl><dt>正式社名</dt><dd>株式会社見本（Sample Co., Ltd.）</dd>
+        <dt>本社</dt><dd>見本市中央1-1</dd>
+        <dt>代表番号</dt><dd>099-123-4567</dd>
+        <dt>代表取締役</dt><dd>代表取締役 会長 兼 取締役会議長　青木 一郎<br>
+        代表取締役 社長執行役員　青木 二郎</dd></dl>''')
+        self.assertEqual(data['company_name'], {'株式会社見本'})
+        self.assertEqual(data['address'], {'見本市中央1-1'})
+        self.assertEqual(data['phone'], {'099-123-4567'})
+        self.assertEqual(data['representative'], {'青木 一郎', '青木 二郎'})
+        self.assertEqual(data['title'], {'代表取締役 会長 兼 取締役会議長','代表取締役 社長執行役員'})
+
+    def test_title_label_including_ceo_and_english_alias(self):
+        from tools.official import profile
+        data = profile('<dl><dt>商号</dt><dd>株式会社見本<br>（英語名 Sample Co., Ltd.）</dd>'
+                       '<dt>代表取締役会長 CEO</dt><dd>青木 一郎</dd>'
+                       '<dt>代表電話番号</dt><dd>099-123-4567</dd></dl>')
+        self.assertEqual(data['company_name'], {'株式会社見本'})
+        self.assertEqual(data['title'], {'代表取締役会長 CEO'})
+        self.assertEqual(data['representative'], {'青木 一郎'})
+        self.assertEqual(data['phone'], {'099-123-4567'})
