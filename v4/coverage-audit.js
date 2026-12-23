@@ -285,9 +285,16 @@ function detectedIdentityValues(slot,field) {
 const officeLabel = /^(?:(?:本社|本店|本部|(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20})(?:本社|本店|本部|支店|支社|支所|営業所|事業所|事務所|工場|オフィス)))(?:所在地|住所)?$|^(?:住所|所在地)$/u;
 // Standalone Japanese locality and house-number lines frequently omit 住所.
 // Keep this an extraction candidate: it may be a venue or a different office.
+function addressValuePart(value) {
+  // Labels and an explicitly marked postal code precede the address itself.
+  // Do not strip unmarked digits or alter the original transcription. A
+  // printed postal code remains a separate item for the reviewer to check.
+  return value.trim().replace(/^(?:住所|所在地)[ \t　：:]+/u,'')
+    .replace(/^〒[0-9０-９]{3}[-－‐ー]?[0-9０-９]{4}(?=[ \t　]|[\p{Script=Han}])[ \t　]*/u,'');
+}
 function bareAddress(line) {
   if (!nonempty(line)) return null;
-  const value=line.trim().replace(/^〒[0-9０-９]{3}[-－‐ー]?[0-9０-９]{4}[ \t　]*/,'');
+  const value=addressValuePart(line);
   const locality=/^[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶー]{1,26}[市区町村郡][\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶー]/u;
   return value.length<=120 && locality.test(value) &&
     /[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|区|[‐‑－−―ー─│｜|–—-]|$)/.test(value) &&
@@ -306,7 +313,7 @@ function detectedAddresses(slot) {
     !/[。！？!]/.test(v) && !/(?:電話|FAX|ファックス|https?:\/\/)/i.test(v);
   function add(label,value) {
     label=label.trim();
-    value=value.trim();
+    value=addressValuePart(value);
     if (!officeLabel.test(label) || !looksLikeAddress(value)) return;
     const generic=/^(?:住所|所在地)$/.test(label);
     const canonical=l=>l.replace(/(?:所在地|住所)$/,'');

@@ -290,3 +290,25 @@ test('office-specific contacts cannot be compared using a different office or an
   report=proofread(data).report;
   assert.equal(report.verificationChecks.find(x=>x.field==='phone').status,'discrepancy');
 });
+
+test('scoped official address may follow a separate address label and postal code without hiding the building',()=>{
+  const reviewedAt='2026-12-24T10:00:00+09:00';
+  const printed='見本市北町二丁目五番二三号\n見本第一ビル';
+  const value='見本市北町1-5-23見本第一ビル5F';
+  const slots=[{slot_id:'A',advertiser:'架空見本株式会社',page:1,bbox:[0,0,120,120],review:'approved',extraction_confidence:1,
+    original_text:'架空見本株式会社\n北町営業所\n'+printed,
+    field_targets:[{field:'address',label:'北町営業所',target_id:'office',printed_value:printed}]}];
+  const source=(claim)=>[{url:'https://example.invalid/offices',checked_at:reviewedAt,claim}];
+  const base={document_id:'postal-address-scope',reviewedAt,page_count:1,slots,facts:[{slot_id:'A',field:'address',target_id:'office',printed_value:printed,official_value:value,
+    sources:source('北町営業所\n住所 〒123-4567 '+value)}]};
+  const result=proofread(base).report;
+  assert.equal(result.verificationChecks.find(c=>c.target_id==='office').status,'discrepancy');
+  assert.equal(result.items.filter(i=>i.target_id==='office').length,1);
+  assert.equal(result.audit_v4.coverage.compared_fields,1);
+  const partial=structuredClone(base);
+  partial.facts[0].official_value='見本市北町1-5-23見本第一ビル';
+  assert.equal(proofread(partial).report.verificationChecks.find(c=>c.target_id==='office').status,'insufficient_evidence');
+  const other=structuredClone(base);
+  other.facts[0].sources=source('南町営業所\n住所 〒123-4567 '+value);
+  assert.equal(proofread(other).report.verificationChecks.find(c=>c.target_id==='office').status,'insufficient_evidence');
+});
