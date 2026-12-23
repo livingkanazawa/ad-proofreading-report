@@ -18,6 +18,7 @@ function observedFields(slot) {
   return [
     ...(phoneValuesIn(text).length ? ['phone'] : []),
     ...(FAX_LABEL.test(text) ? ['fax'] : []),
+    ...(detectedAddresses(slot).length ? ['address'] : []),
     ...(URL_LABEL.test(text) ? ['url'] : []),
     ...(['company_name','representative','title'].filter(field=>detectedIdentityValues(slot,field).length>0 || (field==='title' && detectedPeople(slot).length>0)))
   ];
@@ -218,6 +219,47 @@ function detectedIdentityValues(slot,field) {
   if (field!=='company_name') return [];
   return distinctValues(field,linesOf(slot).filter(v=>orgName.test(v) && !/(?:電話|FAX|〒|住所|所在地|代表取締役|[0-9０-９]{3}|を運営|の皆様|よりお知らせ|について)/i.test(v)));
 }
+// Clearly labelled addresses only. Preserve the exact office label and printed
+// value, including identical addresses at distinct explicitly named offices.
+// An unlabelled location in prose or an event venue is not an office address.
+const officeLabel = /^(?:(?:本社|本店|本部|(?:[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}々ヶーA-Za-zＡ-Ｚａ-ｚ0-9０-９]{0,20})(?:支店|支社|支所|営業所|事業所|事務所|工場)))(?:所在地|住所)?$|^(?:住所|所在地)$/u;
+function detectedAddresses(slot) {
+  const lines=linesOf(slot),out=[];
+  const looksLikeAddress=v=>v.length<=120 && /[都道府県市区町村郡]/.test(v) &&
+    /[0-9０-９〇○零一二三四五六七八九十百千]+(?:丁目|番|号|[‐‑－−―ー─│｜|–—-]|$)/.test(v) &&
+    !/[。！？!]/.test(v) && !/(?:電話|FAX|ファックス|https?:\/\/)/i.test(v);
+  function add(label,value) {
+    label=label.trim();
+    value=value.trim();
+    if (!officeLabel.test(label) || !looksLikeAddress(value)) return;
+    const generic=/^(?:住所|所在地)$/.test(label);
+    const canonical=l=>l.replace(/(?:所在地|住所)$/,'');
+    const matching=out.findIndex(p=>compareField('address',p.value,value)==='verified' &&
+      (generic || p.generic || canonical(p.label)===canonical(label)));
+    if (matching<0) out.push({label,value,generic});
+    else if (out[matching].generic && !generic) out[matching]={label,value,generic};
+  }
+  for (let i=0;i<lines.length;i++) {
+    const line=lines[i];
+    const inline=line.match(/^([^ \t　：:]{1,30})[ \t　：:]+(.+)$/);
+    if (inline) add(inline[1],inline[2]);
+    else if (officeLabel.test(line) && lines[i+1]) add(line,lines[i+1]);
+  }
+  return out;
+}
+function missingAddressTargets(slot) {
+  const candidates=detectedAddresses(slot);
+  if (candidates.length<2) return [];
+  const targets=(Array.isArray(slot.field_targets)?slot.field_targets:[]).filter(t=>t?.field==='address');
+  const used=new Set();
+  return candidates.filter(p=>{
+    const i=targets.findIndex((t,i)=>!used.has(i) && compareField('address',t.printed_value,p.value)==='verified' &&
+      (p.generic || japaneseSpacing(t.label)===japaneseSpacing(p.label) ||
+        japaneseSpacing(t.label)===japaneseSpacing(p.label.replace(/(?:所在地|住所)$/,''))));
+    if (i<0) return true;
+    used.add(i);return false;
+  });
+}
 function missingTargetValues(slot,field) {
   const values=['company_name','representative'].includes(field)?detectedIdentityValues(slot,field):detectedContactValues(slot,field);
   if (values.length<2) return [];
@@ -232,7 +274,7 @@ function missingIdentityTargets(slot,field) {
 }
 function missingTitleTargets(slot) {
   const people=detectedPeople(slot);
-  if (distinctValues('representative',people.map(p=>p.name)).length<2) return [];
+  if (people.length<2) return [];
   const targets=(Array.isArray(slot.field_targets)?slot.field_targets:[]).filter(t=>t?.field==='title');
   return people.filter(p=>!targets.some(t=>typeof t.label==='string' &&
     compareField('representative',t.label,p.name)==='verified' && compareField('title',t.printed_value,p.role)==='verified'));
@@ -241,6 +283,7 @@ function unscopedMultiTarget(slot,field,targetId) {
   if (targetId) return false;
   return missingContactTargets(slot,field) || missingIdentityTargets(slot,field) ||
     (field==='title' && missingTitleTargets(slot).length>0) ||
+    (field==='address' && missingAddressTargets(slot).length>0) ||
     (field!=='company_name' && detectedIdentityValues(slot,'company_name').length>1);
 }
 // A building floor with an explicit suffix has an unambiguous numeric value.
@@ -352,6 +395,9 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
       if (missing.length) errors.push({code:['company_name','representative'].includes(field)?'multiple_identity_targets_missing':'multiple_contact_targets_missing',
         slot_id:slot.slot_id,field,missing_count:missing.length,candidates:missing});
     }
+    const addresses=missingAddressTargets(slot);
+    if (addresses.length) errors.push({code:'multiple_contact_targets_missing',slot_id:slot.slot_id,field:'address',missing_count:addresses.length,
+      candidates:addresses.map(p=>p.label+' '+p.value)});
     const titles=missingTitleTargets(slot);
     if (titles.length) errors.push({code:'multiple_identity_targets_missing',slot_id:slot.slot_id,field:'title',missing_count:titles.length,
       candidates:titles.map(p=>p.role+' '+p.name)});
@@ -416,7 +462,7 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
       const distinct = new Set(logs.filter(x => nonempty(x?.query) && validDate(x.checked_at) && nonempty(x.outcome)).map(x => x.query.normalize('NFKC').trim().replace(/\s+/g, ' ').toLowerCase()));
       if (distinct.size < 2) errors.push({ code: 'insufficient_search_log', key });
     }
-    if (observedFields(slots.get(check.slot_id) || {}).includes(check.field) && check.status === 'not_applicable') errors.push({code:['phone','fax','url'].includes(check.field)?'printed_contact_not_applicable':'printed_identity_not_applicable', key});
+    if (observedFields(slots.get(check.slot_id) || {}).includes(check.field) && check.status === 'not_applicable') errors.push({code:['phone','fax','url','address'].includes(check.field)?'printed_contact_not_applicable':'printed_identity_not_applicable', key});
     if (target?.target_id && check.status === 'not_applicable') errors.push({code:'declared_target_not_applicable',key});
     if (check.status === 'not_applicable' && !(typeof check.reason === 'string' && check.reason.trim())) {
       errors.push({ code: 'missing_not_applicable_reason', key });
@@ -508,4 +554,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets };

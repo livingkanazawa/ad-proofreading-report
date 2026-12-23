@@ -2,7 +2,7 @@
 const {execFile} = require('node:child_process');
 const path = require('node:path');
 const {proofread} = require('./proofread');
-const {FIELDS, compareField, attachCoverageAudit, phoneDigits} = require('./coverage-audit');
+const {FIELDS, compareField, attachCoverageAudit, phoneDigits, unscopedMultiTarget} = require('./coverage-audit');
 
 function worker(slots, allowed, key) {
   return new Promise((resolve,reject) => {
@@ -18,6 +18,16 @@ function worker(slots, allowed, key) {
   });
 }
 
+function oneCharacterApart(a,b) {
+  if (typeof a!=='string'||typeof b!=='string') return false;
+  let x=Array.from(a.replace(/\s/g,'')), y=Array.from(b.replace(/\s/g,''));
+  if (x.length>y.length) [x,y]=[y,x];
+  if (x.length<5 || y.length-x.length>1) return false;
+  if (x.length===y.length) return x.filter((c,i)=>c!==y[i]).length===1;
+  const i=x.findIndex((c,j)=>c!==y[j]), n=i<0?x.length:i;
+  return x.slice(n).join('')===y.slice(n+1).join('');
+}
+
 // A name match alone is not identity evidence. Reject competing hosts and conflicting values.
 function assess(entry) {
   if (entry.state !== 'searched') return {state:entry.state};
@@ -27,7 +37,7 @@ function assess(entry) {
   if (hosts.size !== 1) return {state:'ambiguous_domain'};
   const values = {}, matched = [];
   for (const field of FIELDS) {
-    const variants = new Set(profiles.flatMap(p=>p.fields[field]));
+    const variants = new Set(profiles.flatMap(p=>p.fields[field] || []));
     if (variants.size > 1) return {state:'conflicting_profiles'};
     if (variants.size) values[field] = [...variants][0];
   }
@@ -38,6 +48,15 @@ function assess(entry) {
     if (field==='address' && value.length<6) continue;
     matched.push(field);
   }
+  const near=profiles.some(p=>p.match_kind==='near') ||
+    (entry.printed.company_name && values.company_name && compareField('company_name',entry.printed.company_name,values.company_name)==='discrepancy');
+  if (near) {
+    // A near-spelling is only a research lead. Both independent contacts
+    // must match; never copy other fields from a differently named entity.
+    if (!oneCharacterApart(entry.printed.company_name,values.company_name) || !matched.includes('address') || !matched.includes('phone'))
+      return {state:'near_name_unconfirmed',matched};
+    return {state:'possible_name_error',matched,values:{company_name:values.company_name}};
+  }
   if (!matched.some(f=>f==='address'||f==='phone')) return {state:'weak_identity',matched};
   return {state:'candidate', matched, values};
 }
@@ -47,6 +66,8 @@ const reasons = {
   fetch_failed:'候補ページの取得失敗', search_failed:'検索サービスへの照会失敗', budget_exhausted:'調査上限に到達',
   no_candidates:'検索候補なし', ambiguous_domain:'同名の候補サイトが複数あります',
   conflicting_profiles:'候補サイトの記述に矛盾があります', weak_identity:'住所・電話の一致を確認できません。移転・番号変更または同名企業の可能性があります',
+  near_name_unconfirmed:'類似社名が見つかりましたが住所・電話の双方の一致を確認できません。同名別法人や移転も追加調査してください',
+  possible_name_error:'社名が1文字異なり、明示された住所・電話が両方一致するサイト候補です。正式商号と法人の同一性を確認してください',
   candidate:'公式サイト候補。運営主体と掲載内容を確認してください', skipped:'調査未実施'
 };
 
@@ -59,12 +80,12 @@ function draft(review, entries) {
     const entry = bySlot.get(slot.slot_id) || {state:'skipped'};
     const assessment = assess(entry);
     const reason = reasons[assessment.state];
-    if (assessment.state==='weak_identity' || assessment.state==='ambiguous_domain' || assessment.state==='conflicting_profiles') {
+    if (assessment.state==='weak_identity' || assessment.state==='ambiguous_domain' || assessment.state==='conflicting_profiles' || assessment.state==='near_name_unconfirmed') {
       report.items.push({slot_id:slot.slot_id,page:slot.page,bbox:slot.bbox,category:'広告主の特定',
         location:`p.${slot.page} ${slot.slot_id}`,original:slot.advertiser,suggestion:'登記情報等との突き合わせが必要です',
         severity:'要確認',status:'要確認',origin:'discovery',problem:reason,reason,reviewed_at:entry.checked_at,
         extraction_confidence:slot.extraction_confidence,verification_confidence:null,
-        sources:entry.profiles.map(p=>({url:p.url,checked_at:p.checked_at,claim:'同名の未承認候補'}))});
+        sources:entry.profiles.map(p=>({url:p.url,checked_at:p.checked_at,claim:'同名・類似名の未承認候補'}))});
     }
     result.discovery.push({slot_id:slot.slot_id, state:assessment.state, reason,
       checked_at:entry.checked_at, matched:assessment.matched || [],
@@ -80,11 +101,17 @@ function draft(review, entries) {
       const value = assessment.values?.[field];
       if (!value) continue;
       const printed = entry.printed[field];
-      const sources = entry.profiles.filter(p=>p.fields[field].includes(value)).map(p=>({
+      const sources = entry.profiles.filter(p=>(p.fields[field] || []).includes(value)).map(p=>({
         url:p.url, checked_at:p.checked_at, claim:`未承認候補 ${slot.advertiser} / ${field} = ${value}`
       }));
+      if (assessment.state==='possible_name_error') {
+        for (const contact of ['address','phone']) for (const p of entry.profiles) {
+          for (const v of (p.fields[contact]||[])) if (compareField(contact,entry.printed[contact],v)==='verified')
+            sources.push({url:p.url,checked_at:p.checked_at,claim:'未承認候補 '+contact+' = '+v});
+        }
+      }
       Object.assign(check,{status:'insufficient_evidence',sources});
-      if (!printed || !slot.original_text.includes(printed)) continue;
+      if (!printed || !slot.original_text.includes(printed) || unscopedMultiTarget(slot,field,check.target_id)) continue;
       check.printed_value = printed;
       if (compareField(field,printed,value) !== 'discrepancy') continue;
       report.items.push({category:field,slot_id:slot.slot_id,page:slot.page,bbox:slot.bbox,

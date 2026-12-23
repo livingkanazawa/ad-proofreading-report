@@ -64,6 +64,19 @@ def safe_candidate(url):
         r'\.(pdf|zip|docx?|xlsx?|exe|png|jpe?g)$', url, re.I)
 
 
+def one_character_apart(a, b):
+    """Only a single insertion, deletion, or substitution; preserve kanji variants."""
+    a, b = ''.join(a.split()), ''.join(b.split())
+    if a == b or abs(len(a)-len(b)) > 1 or min(len(a),len(b)) < 5:
+        return False
+    if len(a) == len(b):
+        return sum(x != y for x,y in zip(a,b)) == 1
+    if len(a) > len(b):
+        a,b = b,a
+    i = next((i for i,(x,y) in enumerate(zip(a,b)) if x != y),len(a))
+    return a[i:] == b[i+1:]
+
+
 def discover(slots, allowed, search=brave, load=download, seconds=40):
     deadline = time.monotonic()+seconds
     pages, lookups = {}, {}
@@ -95,10 +108,11 @@ def discover(slots, allowed, search=brave, load=download, seconds=40):
                     if link not in queue and len(queue) < 8:
                         queue.append(link)
             exact = fields is not None and fields['company_name'] == {name}
-            state = 'name_match' if exact else 'fetch_failed' if fields is None else 'identity_unconfirmed'
+            near = fields is not None and len(fields['company_name']) == 1 and one_character_apart(name,next(iter(fields['company_name'])))
+            state = 'name_match' if exact else 'near_name' if near else 'fetch_failed' if fields is None else 'identity_unconfirmed'
             observations.append(dict(query=url, checked_at=timestamp, outcome=state))
-            if exact:
-                profiles.append(dict(url=url, checked_at=timestamp,
+            if exact or near:
+                profiles.append(dict(url=url, checked_at=timestamp, match_kind='exact' if exact else 'near',
                                      fields={k:sorted(v)[:2] for k,v in fields.items()}))
         status = 'searched' if seeds else 'no_candidates'
         if observations and all(o['outcome']=='fetch_failed' for o in observations):

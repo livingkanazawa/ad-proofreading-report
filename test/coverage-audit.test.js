@@ -346,3 +346,48 @@ test('a complete following professional line is not mistaken for the preceding r
     {name:'青木一郎',role:'公認会計士'},{name:'青木二郎',role:'税理士'}
   ]);
 });
+
+test('explicit head office and branch addresses must each be declared, even at the same location',()=>{
+  const {detectedAddresses}=require('../v4/coverage-audit');
+  const s={slot_id:'M',advertiser:'株式会社見本',applicable_fields:['company_name','address'],
+    original_text:'株式会社見本\n本社所在地：見本市中央1-1\n北町営業所\n見本市北町2-5-23\n会場 見本市中央4-1'};
+  assert.deepEqual(detectedAddresses(s).map(p=>p.value),['見本市中央1-1','見本市北町2-5-23']);
+  const fact={slot_id:'M',field:'address',status:'verified',printed_value:'見本市中央1-1',official_value:'見本市中央1-1',
+    sources:[{...evidence,claim:'本社 見本市中央1-1'}]};
+  let audit=auditCoverage([s],[fact]);
+  assert.ok(audit.errors.some(e=>e.field==='address'&&e.code==='multiple_contact_targets_missing'));
+  assert.ok(audit.errors.some(e=>e.code==='multiple_target_unscoped_check'));
+  assert.equal(audit.coverage.compared_fields,0);
+  s.field_targets=[{field:'address',target_id:'hq',label:'本社',printed_value:fact.printed_value}];
+  audit=auditCoverage([s],[{...fact,target_id:'hq'}]);
+  assert.equal(audit.coverage.compared_fields,1);
+  assert.equal(audit.coverage.undeclared_target_candidates,1);
+  assert.ok(auditCoverage([s],[{...fact,target_id:'hq',status:'not_applicable',reason:'対象外'}]).errors.some(e=>e.code==='declared_target_not_applicable'));
+  s.original_text='本社 見本市中央1-1\n北町営業所 見本市中央1-1';
+  assert.equal(auditCoverage([s],[{...fact,target_id:'hq'}]).coverage.undeclared_target_candidates,1);
+  s.field_targets.push({field:'address',target_id:'branch',label:'北町営業所',printed_value:fact.printed_value});
+  assert.ok(!auditCoverage([s],[]).errors.some(e=>e.code==='multiple_contact_targets_missing'));
+});
+
+test('single printed address aliases do not require redundant targets or disappear from coverage',()=>{
+  const s={slot_id:'A',advertiser:'見本',applicable_fields:['company_name'],
+    original_text:'住所 見本市中央1-1\n本社所在地 見本市中央1-1\n本社 見本市中央1-1'};
+  const {detectedAddresses}=require('../v4/coverage-audit');
+  assert.equal(detectedAddresses(s).length,1);
+  const a=auditCoverage([s],[{slot_id:'A',field:'address',status:'not_applicable',reason:'なし'}]);
+  assert.ok(a.errors.some(e=>e.code==='printed_contact_not_applicable'));
+  assert.ok(!a.errors.some(e=>e.code==='multiple_contact_targets_missing'));
+  assert.equal(a.coverage.expected_fields,2);
+});
+
+test('one person with multiple printed roles still needs separate title checks',()=>{
+  const s={slot_id:'T',advertiser:'株式会社見本',original_text:'株式会社見本\n代表取締役社長 青木一郎\n理事長 青木一郎',applicable_fields:['representative','title']};
+  const c={slot_id:'T',field:'representative',printed_value:'青木一郎',official_value:'青木一郎',status:'verified',sources:[{...evidence,claim:'青木一郎'}]};
+  const title={...c,field:'title',printed_value:'代表取締役社長',official_value:'代表取締役社長',sources:[{...evidence,claim:'代表取締役社長 青木一郎'}]};
+  const a=auditCoverage([s],[c,title]);
+  assert.equal(a.coverage.undeclared_target_candidates,2);
+  assert.equal(a.coverage.compared_fields,1);
+  s.field_targets=[{field:'title',target_id:'president',label:'青木一郎',printed_value:'代表取締役社長'},
+    {field:'title',target_id:'chair',label:'青木一郎',printed_value:'理事長'}];
+  assert.equal(auditCoverage([s],[]).errors.length,0);
+});

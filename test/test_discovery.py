@@ -75,3 +75,16 @@ class DiscoveryTests(unittest.TestCase):
             self.assertFalse(result['report']['audit_v4']['complete'])
             offline = json.loads(subprocess.check_output(['node','tools/research.cjs',path],cwd=ROOT))
             self.assertEqual(offline['discovery'][0]['state'],'disabled')
+
+    def test_one_character_name_is_only_an_unapproved_lead(self):
+        from tools.discovery import one_character_apart
+        self.assertTrue(one_character_apart('株式会社架空青雲','株式会社架空青空'))
+        self.assertTrue(one_character_apart('株式会社架空青雲','株式会社架空青雲社'))
+        self.assertFalse(one_character_apart('株式会社架空青雲','株式会社架空白鳥'))
+        n='株式会社架空青雲'
+        slots=[dict(slot_id='A',advertiser=n,original_text=n)]
+        html='<dl><dt>会社名</dt><dd>株式会社架空青空</dd></dl>'
+        result=discover(slots,{n},lambda name:[URL],lambda url:html)[0]
+        self.assertEqual(result['profiles'][0]['match_kind'],'near')
+        self.assertEqual(result['observations'][0]['outcome'],'near_name')
+        self.assertEqual(result['printed']['company_name'],n)

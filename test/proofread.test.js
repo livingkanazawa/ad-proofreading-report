@@ -201,3 +201,20 @@ test('joint advertising blocks single unscoped facts and preserves independent e
   assert.equal(r.report.audit_v4.coverage.undeclared_target_candidates,1);
   assert.equal(r.report.audit_v4.coverage.fully_compared_slots,0);
 });
+
+test('proofread refuses an unscoped head office address while preserving other fields',()=>{
+  const reviewedAt='2026-12-23';
+  const slot={slot_id:'A',page:1,bbox:[0,0,100,100],advertiser:'株式会社見本',review:'approved',extraction_confidence:1,
+    original_text:'株式会社見本\n本社 見本市中央1-1\n北町営業所 見本市北町2-5-23'};
+  const fact={slot_id:'A',field:'address',printed_value:'見本市中央1-1',official_value:'見本市中央1-1',sources:[{url:'https://example.invalid/',checked_at:reviewedAt,claim:'本社 見本市中央1-1'}]};
+  const input={document_id:'synthetic-offices',reviewedAt,slots:[slot],facts:[fact]};
+  let result=proofread(input);
+  assert.equal(result.report.verificationChecks.find(c=>c.field==='address').status,'insufficient_evidence');
+  assert.ok(result.reviewRequired.includes('A'));
+  slot.field_targets=[{field:'address',target_id:'hq',label:'本社',printed_value:fact.printed_value}];
+  fact.target_id='hq';
+  result=proofread(input);
+  assert.equal(result.report.verificationChecks.find(c=>c.field==='address').status,'verified');
+  assert.equal(result.report.audit_v4.coverage.undeclared_target_candidates,1);
+  assert.ok(result.reviewRequired.includes('A'));
+});

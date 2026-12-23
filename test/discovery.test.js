@@ -71,3 +71,26 @@ test('possible relocation is surfaced for review without copying another company
   assert.ok(!JSON.stringify(result.report).includes(phone));
   assert.equal(result.report.audit_v4.complete,false);
 });
+
+test('single-character name differences need both address and telephone, never approve or copy other corporate fields',()=>{
+  const {draft}=require('../v4/research');
+  const review={document_id:'synthetic-near',reviewedAt:'2026-12-23',page_count:1,slots:[{slot_id:'A',page:1,bbox:[0,0,100,100],review:'candidate',
+    advertiser:'株式会社架空ミナト',extraction_confidence:1,original_text:'株式会社架空ミナト\n住所 架空市中央1-2-3\n電話 099-123-4567\n代表取締役 旧田'}]};
+  const printed={company_name:'株式会社架空ミナト',address:'架空市中央1-2-3',phone:'099-123-4567',representative:'旧田'};
+  const entry={slot_id:'A',state:'searched',checked_at:review.reviewedAt,printed,profiles:[{url:'https://example.invalid/company',
+    checked_at:review.reviewedAt,match_kind:'near',fields:{company_name:['株式会社架空ミナド'],address:['架空市中央1丁目2番3号'],phone:['099-123-4567'],representative:['新田'],title:['代表取締役']}}]};
+  let r=draft(review,[entry]);
+  assert.equal(r.discovery[0].state,'possible_name_error');
+  assert.equal(r.report.items.length,1);
+  assert.equal(r.report.items[0].suggestion,'株式会社架空ミナド');
+  assert.equal(r.report.items[0].sources.length,3);
+  assert.ok(r.report.verificationChecks.every(c=>c.status!=='verified'));
+  assert.equal(r.report.advertiserManifest[0].review,'candidate');
+  entry.profiles[0].fields.phone=['099-123-4568'];
+  r=draft(review,[entry]);
+  assert.equal(r.discovery[0].state,'near_name_unconfirmed');
+  assert.ok(!r.report.items.some(i=>i.category==='company_name'));
+  entry.profiles[0].fields.phone=['099-123-4567'];
+  entry.profiles.push({...entry.profiles[0],url:'https://other.invalid/'});
+  assert.equal(draft(review,[entry]).discovery[0].state,'ambiguous_domain');
+});
