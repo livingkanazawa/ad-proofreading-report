@@ -76,8 +76,9 @@ def generate(root, seed=None):
             # All seeded address mismatches, plus random other frames, omit
             # the address label just as compact newspaper ads often do.
             address_line = printed['address'] if field == 'address' or rng.randrange(2) else '住所 '+printed['address']
+            phone_line = printed['phone'] if field == 'phone' or rng.randrange(2) else '電話（代表） '+printed['phone']
             lines = [printed['company_name'], printed['title']+' '+printed['representative'],
-                     address_line, '電話 '+printed['phone'], '合成検証専用']
+                     address_line, phone_line, '合成検証専用']
             for j,line in enumerate(lines):
                 page.insert_text((x+12,y+32+j*35), line, fontname='japan', fontsize=15 if j==0 else 12)
             url = f'https://fixture-{i}.invalid/company'

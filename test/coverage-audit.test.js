@@ -418,3 +418,20 @@ test('saving truncated printed or official values cannot inflate comparison cove
   const full={...fact,printed_value:s.original_text,official_value:s.original_text};
   assert.equal(auditCoverage([s],[full]).complete,true);
 });
+
+test('qualified and standalone formatted phones are checked without counting FAX or postal numbers',()=>{
+  const {phoneValuesIn,phoneDigits,observedFields,phoneContextMismatch}=require('../v4/coverage-audit');
+  const original='見本株式会社\n電話番号（代表）：０７６－１２３－４５６７\n（〇七六）一二三│四五六八\nFAX\n076-123-4569\n〒123-4567\n2026-12-23\n0123456789';
+  assert.deepEqual(phoneValuesIn(original),['0761234567','0761234568']);
+  assert.equal(phoneDigits('TEL（代表）：０７６－１２３－４５６７'),'0761234567');
+  assert.equal(phoneContextMismatch(original,'076-123-4569'),true);
+  assert.equal(phoneContextMismatch(original,'076-123-4568'),false);
+  assert.deepEqual(phoneValuesIn('FAX\n076-123-4569'),[]);
+  assert.deepEqual(phoneValuesIn('電話相談\nHOTEL\n〒123-4567\n0123456789'),[]);
+  for(const text of ['電話番号（代表）: 076-12-4567','TEL: 076-123-456O','076-123-4567']){
+    const slot={slot_id:'P',advertiser:'見本',original_text:text,applicable_fields:['company_name']};
+    assert.ok(observedFields(slot).includes('phone'));
+    assert.ok(auditCoverage([slot],[{slot_id:'P',field:'phone',status:'not_applicable',reason:'掲載なし'}]).errors.some(e=>e.code==='printed_contact_not_applicable'));
+  }
+  assert.ok(!observedFields({original_text:'電話相談'}).includes('phone'));
+});

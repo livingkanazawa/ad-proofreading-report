@@ -131,8 +131,13 @@ def profile(html):
 # Recognize explicitly labelled domestic phone numbers even when printed
 # vertically in kanji with no space after 電話. Keep the literal ink value.
 _PHONE_LABEL = r'(?:電話(?:番号)?|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])'
+_PHONE_QUALIFIER = r'(?:[ \t　]*[（(](?:代表|直通|本社|本店|総合案内)[）)])?'
 _PHONE_CHARS = r'0-9０-９〇○零一二三四五六七八九()（）.．‐‑－−―ー─│｜|–—'
-_PHONE_PATTERN = re.compile(_PHONE_LABEL + r'[ \t　：:=\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
+_PHONE_PATTERN = re.compile(_PHONE_LABEL + _PHONE_QUALIFIER + r'[ \t　：:=\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
+_FAX_PATTERN = re.compile(r'(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)(?:番号)?' + r'[ \t　：:=\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
+_BARE_PHONE_DIGIT = r'[0-9０-９〇○零一二三四五六七八九]'
+_BARE_PHONE_SEP = r'[.．‐‑－−―ー─│｜|–—-]'
+_BARE_PHONE = re.compile(rf'(?:{_BARE_PHONE_DIGIT}{{2,5}}{_BARE_PHONE_SEP}{_BARE_PHONE_DIGIT}{{1,4}}{_BARE_PHONE_SEP}|[（(]{_BARE_PHONE_DIGIT}{{2,5}}[）)]{_BARE_PHONE_DIGIT}{{1,4}}{_BARE_PHONE_SEP}?){_BARE_PHONE_DIGIT}{{4}}(?:番)?')
 _PHONE_DIGITS = str.maketrans('０１２３４５６７８９〇○零一二三四五六七八九', '0123456789000123456789')
 _PHONE_SEPARATORS = re.compile(r'[\s()（）.．‐‑－−―ー─│｜|–—-]')
 
@@ -146,6 +151,14 @@ def printed_phones(text):
         digits = _PHONE_SEPARATORS.sub('', raw.translate(_PHONE_DIGITS))
         if re.fullmatch(r'0[0-9]{9,10}', digits):
             values.setdefault(digits, raw)
+    fax = {_PHONE_SEPARATORS.sub('', m[1].strip().translate(_PHONE_DIGITS))
+           for m in _FAX_PATTERN.finditer(text)}
+    for line in text.splitlines():
+        raw = line.strip()
+        if _BARE_PHONE.fullmatch(raw):
+            digits = _PHONE_SEPARATORS.sub('', raw.removesuffix('番').translate(_PHONE_DIGITS))
+            if re.fullmatch(r'0[0-9]{9,10}', digits) and digits not in fax:
+                values.setdefault(digits, raw)
     return values
 
 

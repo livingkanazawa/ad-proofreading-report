@@ -11,12 +11,13 @@ const ALL_FIELDS = [...FIELDS, ...SUPPLEMENTAL_FIELDS];
 // These patterns are a safety net for clearly printed contact labels, not
 // a complete extraction of URLs/FAX numbers from artwork or QR codes.
 const PHONE_LABEL = /(?:電話(?:番号)?|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])/i;
+const PHONE_QUALIFIER = String.raw`(?:[ \t　]*[（(](?:代表|直通|本社|本店|総合案内)[）)])?`;
 const FAX_LABEL = /(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)/i;
 const URL_LABEL = /(?:https?:\/\/|www\.|ＵＲＬ|\bURL\b)/i;
 function observedFields(slot) {
   const text = typeof slot.original_text === 'string' ? slot.original_text : '';
   return [
-    ...(phoneValuesIn(text).length ? ['phone'] : []),
+    ...(phoneValuesIn(text).length || printedPhoneCue(text) ? ['phone'] : []),
     ...(FAX_LABEL.test(text) ? ['fax'] : []),
     ...(detectedAddresses(slot).length ? ['address'] : []),
     ...(URL_LABEL.test(text) ? ['url'] : []),
@@ -63,7 +64,7 @@ const digitKanji = value => value.replace(/[〇○零一二三四五六七八九
 function phoneDigits(value,field='phone') {
   if (!nonempty(value)) return null;
   const label = field === 'fax' ? /^(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)(?:番号)?\s*[：:=]?\s*/i :
-    /^(?:電話(?:番号)?|[TＴ][EＥ][LＬ]|[☎℡])\s*[：:=]?\s*/i;
+    new RegExp('^'+PHONE_LABEL.source+PHONE_QUALIFIER+'\\s*[：:=]?\\s*','i');
   const digits = digitKanji(normalizeDigits(value.trim()))
     .replace(label, '').replace(/番$/, '').trim()
     .replace(/[\s()（）.．‐‑－−―ー─│｜|–—-]/g, '');
@@ -73,14 +74,32 @@ function phoneDigits(value,field='phone') {
 // and the official claim. A voice telephone number in the same ad cannot stand in for FAX.
 function labeledPhoneValues(text,field) {
   if (!nonempty(text)) return [];
-  const label = field === 'fax' ? FAX_LABEL.source+'(?:番号)?' : PHONE_LABEL.source;
+  const label = field === 'fax' ? FAX_LABEL.source+'(?:番号)?' : PHONE_LABEL.source+PHONE_QUALIFIER;
   const number = '[0-9０-９〇○零一二三四五六七八九()（）.．‐‑－−―ー─│｜|–—-]';
   const matches = text.matchAll(new RegExp(label+'[ \t　：:=\r\n]*('+number+'(?:'+number+'|[ \t　])*)','gi'));
   return [...new Set([...matches].filter(m=>/[ \t　]$/.test(m[1]) ||
     !/^[A-Za-zＡ-Ｚａ-ｚ0-9０-９]/.test(text.slice(m.index+m[0].length))).map(m=>phoneDigits(m[1],field)).filter(Boolean))];
 }
 const faxValuesIn = text => labeledPhoneValues(text,'fax');
-const phoneValuesIn = text => labeledPhoneValues(text,'phone');
+// A clearly formatted phone number on its own line is a candidate, not proof
+// of its owner. Never infer numbers from a date, postal code, or FAX label.
+const BARE_PHONE_DIGIT = '[0-9０-９〇○零一二三四五六七八九]';
+const BARE_PHONE_SEP = '[.．‐‑－−―ー─│｜|–—-]';
+const BARE_PHONE = new RegExp('^(?:'+BARE_PHONE_DIGIT+'{2,5}'+BARE_PHONE_SEP+BARE_PHONE_DIGIT+'{1,4}'+BARE_PHONE_SEP+'|[（(]'+BARE_PHONE_DIGIT+'{2,5}[）)]'+BARE_PHONE_DIGIT+'{1,4}'+BARE_PHONE_SEP+'?)'+BARE_PHONE_DIGIT+'{4}(?:番)?$');
+function printedPhoneCue(text) {
+  if (!nonempty(text)) return false;
+  // A malformed printed contact must remain in the audit rather than be
+  // declared absent. Do not mistake 電話相談 or HOTEL for a printed number.
+  return new RegExp(PHONE_LABEL.source+PHONE_QUALIFIER+'[ \t　：:=\r\n]*[（(]?[0-9０-９〇○零一二三四五六七八九]', 'i').test(text);
+}
+function phoneValuesIn(text) {
+  if (!nonempty(text)) return [];
+  const labeled=labeledPhoneValues(text,'phone');
+  const fax=faxValuesIn(text);
+  const bare=text.split(/\r?\n/).map(line=>line.trim()).filter(line=>BARE_PHONE.test(line))
+    .map(line=>phoneDigits(line)).filter(n=>n && !fax.includes(n));
+  return [...new Set([...labeled,...bare])];
+}
 function faxValueIn(text,value) {
   const number=phoneDigits(value,'fax');
   return !!number && faxValuesIn(text).includes(number);

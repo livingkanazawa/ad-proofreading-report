@@ -22,3 +22,13 @@ class PrintedContactsTests(unittest.TestCase):
         self.assertNotIn('address', printed_values('会場\n見本市中央1-1\n見本市で12月1日開催'))
         self.assertNotIn('address', printed_values('見本市中央1-1\n見本市北町2-5-23'))
         self.assertNotIn('address', printed_values('本社 見本市中央1-1\n北町営業所 見本市北町2-5-23'))
+
+    def test_unlabelled_and_qualified_phone_candidates(self):
+        from tools.official import printed_phones
+        self.assertEqual(printed_values('見本会社\n（〇七六）一二三│四五六八')['phone'],
+                         '（〇七六）一二三│四五六八')
+        self.assertEqual(printed_values('電話番号（代表）：０７６－１２３－４５６７')['phone'],
+                         '０７６－１２３－４５６７')
+        self.assertEqual(printed_phones('電話（代表）: 076-123-4567\n076-123-4568\nFAX\n076-123-4569'),
+                         {'0761234567':'076-123-4567', '0761234568':'076-123-4568'})
+        self.assertEqual(printed_phones('FAX\n076-123-4569\n〒123-4567\n2026-12-23\n0123456789'), {})
