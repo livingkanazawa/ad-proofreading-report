@@ -1,6 +1,6 @@
 'use strict';
 const { z } = require('zod');
-const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch, officeContextMismatch } = require('./coverage-audit');
+const { ALL_FIELDS, fieldsForSlot, observedFields, unscopedMultiTarget, faxValueIn, phoneContextMismatch, explainComparison, attachCoverageAudit, validSource, validDate, currentSource, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch, officeContextMismatch, representativeRoleMismatch } = require('./coverage-audit');
 
 const {validDay, japanDay, resolvePublication} = require('./publication');
 const text = z.string().max(2048);
@@ -120,6 +120,7 @@ function proofread(raw) {
               !partialFieldValue(s,field,f.printed_value) &&
               !displayIdentityMismatch(s,field,f.printed_value,f.official_value) &&
               !officeContextMismatch(s,field,f.printed_value,f.official_value,f.sources,label) &&
+              !representativeRoleMismatch(s,field,f.printed_value,f.official_value,f.sources) &&
               f.sources.some(src=>src.claim.includes(f.official_value.trim()) &&
                 !partialFieldValue({original_text:src.claim},field,f.official_value)) &&
               (field!=='fax' || (faxValueIn(s.original_text,f.printed_value) && f.sources.some(src=>faxValueIn(src.claim,f.official_value)))) &&
@@ -162,6 +163,11 @@ function proofread(raw) {
         else if (officeContextMismatch(s,field,f.printed_value,f.official_value,f.sources,label)) {
           check.status='insufficient_evidence';
           check.reason='原稿の拠点と同じ拠点の公式住所・電話・FAXであることを確認できません。別拠点の情報で訂正しないでください';
+          reviewRequired.push(s.slot_id);
+        }
+        else if (representativeRoleMismatch(s,field,f.printed_value,f.official_value,f.sources)) {
+          check.status='insufficient_evidence';
+          check.reason='異なる役職の人物を照合しています。同じ役職の公式情報、兼務または人事異動の根拠を確認してください';
           reviewRequired.push(s.slot_id);
         }
         else if (displayIdentityMismatch(s,field,f.printed_value,f.official_value)) {

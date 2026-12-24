@@ -242,6 +242,11 @@ function detectedPeople(slot) {
       add(title.role,lines[title.next]);
       continue;
     }
+    const standalone=splitTitleSuffix(lines,i);
+    if (standalone && !(i>0 && /取締役$/.test(lines[i-1]))) {
+      add(standalone,lines[i+2]);
+      continue;
+    }
     // "会" and "長氏名" can be separately positioned vertical glyphs.
     if (/^[会社]$/.test(line) && /^長/.test(lines[i+1]||'') && plausiblePerson(lines[i+1].slice(1))) {
       // Do not introduce a second role for a preceding split director title.
@@ -252,6 +257,24 @@ function detectedPeople(slot) {
     if (m) add(m[1].trim(),m[2].trim());
   }
   return out;
+}
+// Different role holders can coexist. Only block an explicitly scoped name
+// substitution when the source ties that other name to a conflicting role.
+// Missing/abbreviated roles alone do not prove a conflict.
+function representativeRoleMismatch(slot,field,printed,official,sources) {
+  if (field!=='representative' || !nonempty(printed) || !nonempty(official) ||
+      compareField('representative',printed,official)==='verified') return false;
+  const roleClass=role=>{
+    const clean=role.replace(/[ 　・]/g,'');
+    return clean.match(/(?:副理事長|副会長|副社長|会長|社長|理事長|代表理事|支店長|総支配人|所長|院長)/g)||[];
+  };
+  const expected=[...new Set(detectedPeople(slot).filter(p=>
+    compareField('representative',p.name,printed)==='verified').flatMap(p=>roleClass(p.role)))];
+  if (expected.length!==1) return false;
+  const actual=[...new Set((sources||[]).filter(src=>validSource(src)&&src.claim.includes(official.trim()))
+    .flatMap(src=>detectedPeople({original_text:src.claim}).filter(p=>
+      compareField('representative',p.name,official)==='verified').flatMap(p=>roleClass(p.role))))];
+  return actual.length>0 && !actual.includes(expected[0]);
 }
 function detectedTitles(slot) {
   const lines=linesOf(slot), titles=detectedPeople(slot).map(p=>p.role);
@@ -636,6 +659,8 @@ function auditCoverage(manifest, checks, reviewedAt, publicationDate) {
           errors.push({code:'partial_printed_value',key});
         if (officeContextMismatch(slots.get(check.slot_id),check.field,check.printed_value,check.official_value,sources,target?.label))
           errors.push({code:'office_context_mismatch',key});
+        if (representativeRoleMismatch(slots.get(check.slot_id),check.field,check.printed_value,check.official_value,sources))
+          errors.push({code:'representative_role_context_mismatch',key});
         if (displayIdentityMismatch(slots.get(check.slot_id),check.field,check.printed_value,check.official_value))
           errors.push({code:'display_legal_identity_mismatch',key});
         if (nonempty(check.official_value) && !sources.some(src=>validSource(src) &&
@@ -751,4 +776,4 @@ function attachCoverageAudit(report) {
   }
   return { ...report, audit_v4: audit };
 }
-module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch, officeContextMismatch, officeScopes };
+module.exports = { auditCoverage, attachCoverageAudit, compareField, explainComparison, FIELDS, ALL_FIELDS, observedFields, fieldsForSlot, missingContactTargets, missingIdentityTargets, detectedIdentityValues, detectedPeople, detectedTitles, detectedAddresses, missingAddressTargets, missingTitleTargets, unscopedMultiTarget, validSource, validDate, currentSource, currentDate, phoneDigits, faxValueIn, phoneContextMismatch, phoneValuesIn, checkKey, fieldTargets, partialFieldValue, displayIdentityMismatch, officeContextMismatch, officeScopes, representativeRoleMismatch };

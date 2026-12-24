@@ -9,7 +9,9 @@ import fitz
 from jsonschema import Draft202012Validator, FormatChecker
 
 
-def import_key(original, marked, reviewer, dataset):
+def import_key(original, marked, reviewer, dataset, annotation_scope=None):
+    if dataset == 'real' and annotation_scope is None:
+        raise ValueError('real keys must explicitly declare annotation_scope')
     ads = []
     with fitz.open(original) as pdf, fitz.open(marked) as answers:
         if len(pdf) != len(answers):
@@ -35,6 +37,8 @@ def import_key(original, marked, reviewer, dataset):
     key = dict(document_id=hashlib.sha256(original.read_bytes()).hexdigest(),
                reviewed_at=datetime.now(timezone.utc).isoformat(timespec='seconds'),
                reviewer=reviewer, dataset=dataset, ads=ads)
+    if annotation_scope is not None:
+        key['annotation_scope'] = annotation_scope
     schema = Path(__file__).resolve().parents[1]/'v4'/'ground-truth.schema.json'
     Draft202012Validator(json.loads(schema.read_text()), format_checker=FormatChecker()).validate(key)
     return key
@@ -46,4 +50,6 @@ if __name__ == '__main__':
     parser.add_argument('marked', type=Path)
     parser.add_argument('--reviewer', required=True)
     parser.add_argument('--dataset', choices=['real','synthetic'], required=True)
+    parser.add_argument('--annotation-scope', choices=['complete','marked_only'],
+                        help='required for real keys: complete review or marked errors only')
     print(json.dumps(import_key(**vars(parser.parse_args())), ensure_ascii=False, indent=2))

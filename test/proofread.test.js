@@ -312,3 +312,31 @@ test('scoped official address may follow a separate address label and postal cod
   other.facts[0].sources=source('南町営業所\n住所 〒123-4567 '+value);
   assert.equal(proofread(other).report.verificationChecks.find(c=>c.target_id==='office').status,'insufficient_evidence');
 });
+
+test('a president cannot silently replace a separately printed chair',()=>{
+  const reviewedAt='2026-12-24';
+  const slot={slot_id:'A',page:1,bbox:[0,0,100,100],review:'approved',advertiser:'株式会社見本',
+    original_text:'株式会社見本\n会\n長\n青木一郎',extraction_confidence:1,flags:[]};
+  // Use the printed vertical role fragments as a typeset case.
+  const fact={slot_id:'A',field:'representative',printed_value:'青木一郎',official_value:'青木二郎',
+    sources:[{url:'https://example.invalid/company',checked_at:reviewedAt,claim:'代表取締役社長 青木二郎'}]};
+  const data={document_id:'synthetic-role-context',page_count:1,reviewedAt,slots:[slot],facts:[fact]};
+  let result=proofread(data);
+  assert.equal(result.report.verificationChecks.find(c=>c.field==='representative').status,'insufficient_evidence');
+  assert.equal(result.report.items.length,0);
+  assert.ok(result.reviewRequired.includes('A'));
+  const {attachCoverageAudit}=require('../v4/coverage-audit');
+  const forged=structuredClone(result.report);
+  forged.verificationChecks.find(c=>c.field==='representative').status='discrepancy';
+  assert.ok(attachCoverageAudit(forged).audit_v4.errors.some(x=>x.code==='representative_role_context_mismatch'));
+  fact.sources[0].claim='代表取締役会長 青木二郎';
+  result=proofread(data);
+  assert.equal(result.report.verificationChecks.find(c=>c.field==='representative').status,'discrepancy');
+  assert.equal(result.report.items.length,1);
+  fact.sources[0].claim='代表取締役 青木二郎';
+  assert.equal(proofread(data).report.verificationChecks.find(c=>c.field==='representative').status,'discrepancy');
+  // Name equality is independent of a title discrepancy.
+  fact.official_value='青木一郎';
+  fact.sources[0].claim='代表取締役社長 青木一郎';
+  assert.equal(proofread(data).report.verificationChecks.find(c=>c.field==='representative').status,'verified');
+});
