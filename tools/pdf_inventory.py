@@ -14,6 +14,8 @@ import cv2
 import io
 import subprocess
 import json
+import re
+from urllib.parse import urlsplit
 from pathlib import Path
 
 if __package__:
@@ -134,6 +136,36 @@ def enrich(candidate, page, rect, ocr):
                      advertiser_candidates=options, advertiser_status="要確認", flags=flags)
 
 
+
+def flag_cross_region_native_urls(candidates):
+    """Flag native URLs that appear only in a different region's image OCR.
+
+    A reused or clipped DTP text object can be assigned to the wrong region.
+    OCR may itself be mistaken, so this is a visual review warning only.
+    Do not move text, overwrite the printed transcription, or infer ownership.
+    """
+    def hosts(text):
+        return {urlsplit(m.group()).hostname for m in
+                re.finditer(r'https?://[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)+',text,re.I)}
+    native = {c['slot_id']:hosts('\n'.join(line['text'] for line in c['lines']))
+              for c in candidates}
+    visible = {c['slot_id']:hosts(c.get('ocr_text','')+'\n'+c.get('vertical_ocr_text',''))
+               for c in candidates}
+    warnings = []
+    for c in candidates:
+        sid = c['slot_id']
+        if not visible[sid]:
+            continue  # No independent local OCR evidence.
+        for host in sorted(native[sid]-visible[sid]):
+            elsewhere = [other for other,values in visible.items() if other!=sid and host in values]
+            if elsewhere:
+                c['flags'].append('native_ocr_cross_region_url')
+                warnings.append({'code':'native_ocr_cross_region_url','slot_id':sid,
+                                 'ocr_slots':elsewhere,'host':host})
+                break  # One flag per slot; retain all original evidence in the inventory.
+    return warnings
+
+
 def regions(page, number, ocr):
     import fitz
     if not hasattr(page, "get_drawings"):
@@ -192,6 +224,10 @@ def regions(page, number, ocr):
         })
         candidate = candidates[-1]
         enrich(candidate, page, rect, ocr)
+        if "aligned_grid" in candidate["kinds"]:
+            # Vector geometry alone cannot certify that native glyph coordinates
+            # correspond to the visible print (clipping/reused DTP artwork).
+            candidate["flags"].append("aligned_grid_visual_review")
         if recovered.get(box):
             candidate["flags"].append("native_boundary_recovered")
             candidate["native_boundary_glyphs"] = recovered[box]
@@ -210,6 +246,7 @@ def regions(page, number, ocr):
             candidate["detail_ocr"] = read_crop(page, rect, ocr, resolution=600)
         if any(candidate[k]["status"] == "failed" for k in ("ocr", "vertical_ocr")):
             candidate["flags"].append("ocr_failed")
+    warnings.extend(flag_cross_region_native_urls(candidates))
     seen = {}
     for c in candidates:
         for name in c["advertiser_candidates"]:

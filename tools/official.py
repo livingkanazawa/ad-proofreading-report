@@ -168,10 +168,10 @@ def profile(html):
 
 # Recognize explicitly labelled domestic phone numbers even when printed
 # vertically in kanji with no space after 電話. Keep the literal ink value.
-_PHONE_LABEL = r'(?:電話(?:番号)?|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])'
+_PHONE_LABEL = r'(?:電話(?:番号)?|フリーダイ[ヤア]ル|ﾌﾘｰﾀﾞｲﾔﾙ|ﾌﾘｰﾀﾞｲｱﾙ|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])'
 _PHONE_QUALIFIER = r'(?:[ \t　]*[（(](?:代表|直通|本社|本店|総合案内)[）)])?'
 _PHONE_CHARS = r'0-9０-９〇○零一二三四五六七八九()（）.．‐‑－−―ー─│｜|–—'
-_PHONE_PATTERN = re.compile(_PHONE_LABEL + _PHONE_QUALIFIER + r'[ \t　：:=\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
+_PHONE_PATTERN = re.compile(_PHONE_LABEL + _PHONE_QUALIFIER + r'[ \t　：:=.．\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
 _FAX_PATTERN = re.compile(r'(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)(?:番号)?' + r'[ \t　：:=\r\n]*([' + _PHONE_CHARS + r'-][' + _PHONE_CHARS + r' \t　-]*)', re.I)
 _BARE_PHONE_DIGIT = r'[0-9０-９〇○零一二三四五六七八九]'
 _BARE_PHONE_SEP = r'[.．‐‑－−―ー─│｜|–—-]'
@@ -213,7 +213,7 @@ def _website_value(value):
 def printed_websites(text):
     values = set()
     for line in text.splitlines():
-        raw = re.sub(r'^(?:URL|ＵＲＬ|ホームページ|ウェブサイト|WEBサイト|公式サイト)[：:\s]+', '', line.strip(), flags=re.I)
+        raw = re.sub(r'^(?:URL|ＵＲＬ|ホームページ|ウェブサイト|WEB(?:サイト)?|公式サイト)[：:\s]+', '', line.strip(), flags=re.I)
         if _website_value(raw):
             values.add(raw)
     return values

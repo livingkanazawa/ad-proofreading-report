@@ -42,3 +42,10 @@ class PrintedContactsTests(unittest.TestCase):
         self.assertNotIn('address', printed_values('本社' + hq + '\n北町営業所' + branch))
         self.assertEqual(printed_addresses('見本市緑町1-2\n見本市北町123号'), {'見本市緑町1-2', '見本市北町123号'})
         self.assertEqual(printed_addresses('見本市緑町1-2\n会場\n見本市北町123号'), {'見本市緑町1-2'})
+
+    def test_free_dial_and_web_labels(self):
+        from tools.official import printed_phones, printed_websites
+        self.assertEqual(printed_phones('TEL.099-123-4567\nﾌﾘｰﾀﾞｲﾔﾙ0120-123-456'),
+                         {'0991234567':'099-123-4567','0120123456':'0120-123-456'})
+        self.assertEqual(printed_phones('フリーダイヤル0120-123-456'),{'0120123456':'0120-123-456'})
+        self.assertEqual(printed_websites('WEB https://sample.invalid/'),{'https://sample.invalid/'})

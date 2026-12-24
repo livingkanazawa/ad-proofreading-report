@@ -544,3 +544,11 @@ test('official profile headings, bilingual aliases and complete compound executi
     assert.equal(partialFieldValue(s,'title','代表取締役'),true);
   }
 });
+
+test('free-dial labels retain all printed full voice numbers',()=>{
+  const {phoneValuesIn,observedFields,compareField}=require('../v4/coverage-audit');
+  assert.deepEqual(phoneValuesIn('TEL.099-123-4567\nﾌﾘｰﾀﾞｲﾔﾙ0120-123-456'),['0991234567','0120123456']);
+  assert.deepEqual(phoneValuesIn('フリーダイヤル0120-123-456'),['0120123456']);
+  assert.ok(observedFields({original_text:'☎22-3348'}).includes('phone'));
+  assert.equal(compareField('phone','22-3348','099-22-3348'),'unverifiable');
+});

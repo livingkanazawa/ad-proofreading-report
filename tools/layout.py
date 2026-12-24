@@ -1,5 +1,6 @@
 """Page-space region proposals from rules and ink. All units are PDF points."""
 import re
+from statistics import median
 import fitz
 
 
@@ -23,6 +24,69 @@ def frame_rectangles(path):
                 and max(insets) <= 3 and max(insets)-min(insets) <= .4):
             return [(a,'compound_frame')]
     return [(item[1],'frame') for item in rectangles]
+
+
+
+def aligned_frame_grids(boxes):
+    """Find repeated, complete, separated vector-frame grids.
+
+    Only actual rectangles are returned; never synthesize a missing cell.
+    This suggests review areas, not an advertiser count or classification.
+    Require at least six cells in a complete regular grid, and ignore smaller
+    grids inside already selected frames.
+    """
+    groups = []
+    for key, kinds in sorted(boxes.items()):
+        r = fitz.Rect(key)
+        if not kinds.intersection({'frame', 'compound_frame'}) or r.width < 80 or r.height < 40:
+            continue
+        group = next((g for g in groups if abs(fitz.Rect(g[0]).width-r.width) <= 2
+                      and abs(fitz.Rect(g[0]).height-r.height) <= 2), None)
+        if group is None:
+            groups.append([key])
+        else:
+            group.append(key)
+
+    def positions(values):
+        clusters = []
+        for v in sorted(values):
+            if clusters and v - clusters[-1][0] <= 2:
+                clusters[-1].append(v)
+            else:
+                clusters.append([v])
+        return [median(c) for c in clusters]
+
+    def regular(values, size):
+        if len(values) < 2:
+            return False
+        gaps = [b-a for a,b in zip(values, values[1:])]
+        return min(gaps) >= size + 3 and max(gaps)-min(gaps) <= 3
+
+    selected = []
+    for group in sorted(groups, key=lambda g: -fitz.Rect(g[0]).get_area()):
+        if len(group) < 6:
+            continue
+        xs, ys = positions([k[0] for k in group]), positions([k[1] for k in group])
+        w = median([k[2]-k[0] for k in group])
+        h = median([k[3]-k[1] for k in group])
+        if len(xs)*len(ys) < 6 or not regular(xs,w) or not regular(ys,h):
+            continue
+        cells = {}
+        for key in group:
+            x = min(xs,key=lambda v:abs(v-key[0]))
+            y = min(ys,key=lambda v:abs(v-key[1]))
+            if abs(x-key[0]) <= 2 and abs(y-key[1]) <= 2:
+                # Prefer the larger actual border when there are near-duplicates.
+                old = cells.get((x,y))
+                if old is None or fitz.Rect(key).get_area() > fitz.Rect(old).get_area():
+                    cells[x,y] = key
+        if len(cells) != len(xs)*len(ys):
+            continue
+        rects = sorted(cells.values(), key=lambda k:(k[1],k[0]))
+        if any((fitz.Rect(k)&fitz.Rect(old)).get_area() > 0 for k in rects for old in selected):
+            continue
+        selected.extend(rects)
+    return selected
 
 
 def proposals(page, boxes):
@@ -63,15 +127,38 @@ def proposals(page, boxes):
         key = tuple(round(n, 2) for n in box)
         result.setdefault(key, set()).update(kinds)
 
+    grid = aligned_frame_grids(boxes)
+    for key in grid:
+        put(fitz.Rect(key), boxes[key] | {'aligned_grid'})
+
+    def grid_owner(box):
+        # Only collapse fully contained regions, with a narrow border allowance.
+        # Crossing/adjacent advertisements and editorial ink stay reviewable.
+        for key in grid:
+            if (fitz.Rect(key) + (-2,-2,2,2)).contains(box):
+                return key
+        return None
+
     for cell in cells:
-        put(cell, {'rules'})
+        owner = grid_owner(cell)
+        if owner is not None:
+            warnings.append({'code': 'grid_nested_region', 'bbox': tuple(cell),
+                             'owner_bbox': owner, 'kinds': ['rules']})
+        else:
+            put(cell, {'rules'})
     for key, kinds in boxes.items():
         box = fitz.Rect(key)
+        owner = grid_owner(box)
+        if owner is not None:
+            if key != owner:
+                warnings.append({'code': 'grid_nested_region', 'bbox': key,
+                                 'owner_bbox': owner, 'kinds': sorted(kinds)})
+            continue
         inside = [c for c in cells if (box & c).get_area() >= .9*c.get_area()]
         if len(inside) >= 2:
             warnings.append({'code': 'split_container', 'bbox': key})
             continue
-        owner = next((c for c in cells if (box & c).get_area() >= .85*box.get_area()), None)
+        owner = next((c for c in cells if grid_owner(c) is None and (box & c).get_area() >= .85*box.get_area()), None)
         if owner is not None:
             put(owner, kinds)
             warnings.append({'code': 'overlap_grouped', 'bbox': key})

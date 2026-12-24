@@ -10,7 +10,7 @@ const SUPPLEMENTAL_FIELDS = ['fax', 'url'];
 const ALL_FIELDS = [...FIELDS, ...SUPPLEMENTAL_FIELDS];
 // These patterns are a safety net for clearly printed contact labels, not
 // a complete extraction of URLs/FAX numbers from artwork or QR codes.
-const PHONE_LABEL = /(?:電話(?:番号)?|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])/i;
+const PHONE_LABEL = /(?:電話(?:番号)?|フリーダイ[ヤア]ル|ﾌﾘｰﾀﾞｲﾔﾙ|ﾌﾘｰﾀﾞｲｱﾙ|(?<![A-Za-zＡ-Ｚａ-ｚ])[TＴ][EＥ][LＬ]|[☎℡])/i;
 const PHONE_QUALIFIER = String.raw`(?:[ \t　]*[（(](?:代表|直通|本社|本店|総合案内)[）)])?`;
 const FAX_LABEL = /(?:[FＦ][AＡ][XＸ]|ファックス|ファクス)/i;
 const URL_LABEL = /(?:https?:\/\/|www\.|ＵＲＬ|\bURL\b)/i;
@@ -90,7 +90,7 @@ function printedPhoneCue(text) {
   if (!nonempty(text)) return false;
   // A malformed printed contact must remain in the audit rather than be
   // declared absent. Do not mistake 電話相談 or HOTEL for a printed number.
-  return new RegExp(PHONE_LABEL.source+PHONE_QUALIFIER+'[ \t　：:=\r\n]*[（(]?[0-9０-９〇○零一二三四五六七八九]', 'i').test(text);
+  return new RegExp(PHONE_LABEL.source+PHONE_QUALIFIER+'[ \t　：:=.．\r\n]*[（(]?[0-9０-９〇○零一二三四五六七八九]', 'i').test(text);
 }
 function phoneValuesIn(text) {
   if (!nonempty(text)) return [];
