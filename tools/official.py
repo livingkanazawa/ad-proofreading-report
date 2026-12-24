@@ -13,10 +13,14 @@ import ssl
 from urllib.parse import urlsplit, urljoin
 
 FIELDS = ('company_name', 'representative', 'title', 'address', 'phone')
+DISCOVERY_FIELDS = (*FIELDS, 'fax', 'url')
 LABELS = {'会社名':'company_name', '商号':'company_name', '法人名':'company_name', '企業名':'company_name', '正式社名':'company_name', '正式商号':'company_name',
           '代表者':'representative', '代表者名':'representative', '役職':'title',
           '所在地':'address', '住所':'address', '本社所在地':'address', '本社':'address', '本店所在地':'address',
-          '電話':'phone', '電話番号':'phone', 'TEL':'phone', '代表電話番号':'phone', '代表番号':'phone'}
+          '電話':'phone', '電話番号':'phone', 'TEL':'phone', '代表電話番号':'phone', '代表番号':'phone',
+          'FAX':'fax', 'FAX番号':'fax', 'ＦＡＸ':'fax', 'ＦＡＸ番号':'fax',
+          'ファクス':'fax', 'ファクス番号':'fax', 'ファックス':'fax', 'ファックス番号':'fax',
+          'URL':'url', 'ＵＲＬ':'url', 'ホームページ':'url', 'ウェブサイト':'url', 'WEBサイト':'url', '公式サイト':'url'}
 TITLE = re.compile(r'^(代表取締役社長|代表取締役会長|代表取締役|代表理事|理事長|院長|社長)\s*(.*)$')
 # The official profile may list several representatives, spaces between title
 # components, or a bilingual company-name cell. Keep distinct values; do not
@@ -118,13 +122,13 @@ def profile(html):
     parser = Profile()
     parser.feed(html)
     parser.close()
-    values = {f:set() for f in FIELDS}
+    values = {f:set() for f in DISCOVERY_FIELDS}
     for raw_label, raw_value in zip(parser.cells, parser.cells[1:]):
         label = ''.join(raw_label.split()).rstrip('：:')
         value = raw_value.strip()
         if not value or len(value) > 512:
             continue
-        field = LABELS.get(label)
+        field = LABELS.get(label) or LABELS.get(label.upper())
         role_label = raw_label.strip().rstrip('：:')
         if OFFICIAL_ROLE.fullmatch(role_label):
             # "代表取締役" can be a group heading, not a person's role.
@@ -153,6 +157,10 @@ def profile(html):
                     # Unstructured line: cannot safely establish its role.
                     values['representative'].add(person)
             continue
+        if field == 'fax' and not _fax_digits(value):
+            continue
+        if field == 'url' and not _website_value(value):
+            continue
         if field and value:
             values[field].add(value.replace('\n', ' '))
     return values
@@ -170,6 +178,45 @@ _BARE_PHONE_SEP = r'[.．‐‑－−―ー─│｜|–—-]'
 _BARE_PHONE = re.compile(rf'(?:{_BARE_PHONE_DIGIT}{{2,5}}{_BARE_PHONE_SEP}{_BARE_PHONE_DIGIT}{{1,4}}{_BARE_PHONE_SEP}|[（(]{_BARE_PHONE_DIGIT}{{2,5}}[）)]{_BARE_PHONE_DIGIT}{{1,4}}{_BARE_PHONE_SEP}?){_BARE_PHONE_DIGIT}{{4}}(?:番)?')
 _PHONE_DIGITS = str.maketrans('０１２３４５６７８９〇○零一二三四五六七八九', '0123456789000123456789')
 _PHONE_SEPARATORS = re.compile(r'[\s()（）.．‐‑－−―ー─│｜|–—-]')
+
+
+def _fax_digits(value):
+    if not re.fullmatch(r'[' + _PHONE_CHARS + r' \t　-]+(?:番)?', value):
+        return None
+    digits = _PHONE_SEPARATORS.sub('', value.removesuffix('番').translate(_PHONE_DIGITS))
+    return digits if re.fullmatch(r'0[0-9]{9,10}', digits) else None
+
+
+def printed_faxes(text):
+    values = {}
+    for match in _FAX_PATTERN.finditer(text):
+        if not re.search(r'[ \t　]$', match[1]) and re.match(r'[A-Za-zＡ-Ｚａ-ｚ0-9０-９]', text[match.end():]):
+            continue
+        raw = match[1].strip()
+        if digits := _fax_digits(raw):
+            values.setdefault(digits, raw)
+    return values
+
+
+def _website_value(value):
+    # Only explicit, whole printed web addresses. Never fetch these values.
+    if not re.fullmatch(r'(?:https?://|www\.)[A-Za-z0-9.-]+(?::[0-9]{1,5})?(?:[/?#][A-Za-z0-9._~:/?\#\[\]@!$&()*+,;=%-]*)?', value, re.I):
+        return False
+    try:
+        parsed = urlsplit(value if '://' in value else 'https://' + value)
+        return bool(parsed.hostname and '.' in parsed.hostname and not parsed.username and not parsed.password
+                    and not value.endswith(('.', ',', ';', ')')) and (parsed.port is None or parsed.port > 0))
+    except ValueError:
+        return False
+
+
+def printed_websites(text):
+    values = set()
+    for line in text.splitlines():
+        raw = re.sub(r'^(?:URL|ＵＲＬ|ホームページ|ウェブサイト|WEBサイト|公式サイト)[：:\s]+', '', line.strip(), flags=re.I)
+        if _website_value(raw):
+            values.add(raw)
+    return values
 
 
 def printed_phones(text):
@@ -258,7 +305,7 @@ def printed_addresses(text):
 
 
 def printed_values(text):
-    values = {f:set() for f in FIELDS}
+    values = {f:set() for f in DISCOVERY_FIELDS}
     for line in text.splitlines():
         line = line.strip()
         for label, field in LABELS.items():
@@ -279,6 +326,8 @@ def printed_values(text):
                 values['company_name'].add(line)
     values['address'] = printed_addresses(text)
     values['phone'] = set(printed_phones(text).values())
+    values['fax'] = set(printed_faxes(text).values())
+    values['url'] = printed_websites(text)
     return {k:next(iter(v)) for k,v in values.items() if len(v)==1}
 
 
@@ -327,7 +376,8 @@ def enrich(review, registry, load=download):
             logs.append(dict(query=url, checked_at=timestamp, outcome=outcome))
             if not accepted:
                 continue
-            for field, values in parsed.items():
+            for field in FIELDS:
+                values = parsed[field]
                 for value in sorted(values):
                     evidence[field].setdefault(value, []).append(dict(url=url, checked_at=timestamp,
                         claim=f"{s['advertiser']} / {field} = {value}"))

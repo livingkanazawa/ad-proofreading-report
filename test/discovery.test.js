@@ -94,3 +94,29 @@ test('single-character name differences need both address and telephone, never a
   entry.profiles.push({...entry.profiles[0],url:'https://other.invalid/'});
   assert.equal(draft(review,[entry]).discovery[0].state,'ambiguous_domain');
 });
+
+test('supplemental candidate mismatches do not approve identity or confuse phone and fax',()=>{
+  const {draft}=require('../v4/research');
+  const review={document_id:'synthetic-contact',reviewedAt:'2026-12-24',page_count:1,slots:[{
+    slot_id:'A',page:1,bbox:[0,0,100,100],review:'candidate',advertiser:'見本株式会社',
+    extraction_confidence:1,original_text:'見本株式会社\n電話 099-123-4567\nFAX 099-123-4568\nURL https://example.invalid/home'}]};
+  const entry={slot_id:'A',state:'searched',checked_at:review.reviewedAt,
+    printed:{company_name:'見本株式会社',phone:'099-123-4567',fax:'099-123-4568',url:'https://example.invalid/home'},
+    profiles:[{url:'https://example.invalid/company',checked_at:review.reviewedAt,fields:{
+      company_name:['見本株式会社'],phone:['099-123-4567'],fax:['099-123-4569'],url:['https://example.invalid/Home']}}]};
+  let result=draft(review,[entry]);
+  assert.equal(result.discovery[0].state,'candidate');
+  assert.deepEqual(result.report.items.map(i=>i.category).sort(),['fax','url']);
+  assert.ok(result.report.items.every(i=>i.severity==='要確認'));
+  assert.ok(result.report.verificationChecks.every(c=>c.status!=='verified'));
+  assert.equal(result.report.audit_v4.complete,false);
+  entry.profiles[0].fields.fax.push('099-123-4570');
+  result=draft(review,[entry]);
+  assert.deepEqual(result.report.items.map(i=>i.category),['url']);
+  entry.profiles[0].fields.fax=['099-123-4569'];
+  entry.printed.fax=entry.printed.phone;
+  result=draft(review,[entry]);
+  assert.deepEqual(result.report.items.map(i=>i.category),['url']);
+  entry.printed.phone='099-123-9999';
+  assert.equal(draft(review,[entry]).discovery[0].state,'weak_identity');
+});

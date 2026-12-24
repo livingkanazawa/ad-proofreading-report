@@ -2,7 +2,7 @@
 const {execFile} = require('node:child_process');
 const path = require('node:path');
 const {proofread} = require('./proofread');
-const {FIELDS, compareField, attachCoverageAudit, phoneDigits, unscopedMultiTarget, partialFieldValue, displayIdentityMismatch, officeContextMismatch} = require('./coverage-audit');
+const {FIELDS, ALL_FIELDS, faxValueIn, compareField, attachCoverageAudit, phoneDigits, unscopedMultiTarget, partialFieldValue, displayIdentityMismatch, officeContextMismatch} = require('./coverage-audit');
 
 function worker(slots, allowed, key) {
   return new Promise((resolve,reject) => {
@@ -36,9 +36,12 @@ function assess(entry) {
   const hosts = new Set(profiles.map(p=>new URL(p.url).hostname));
   if (hosts.size !== 1) return {state:'ambiguous_domain'};
   const values = {}, matched = [];
-  for (const field of FIELDS) {
+  for (const field of ALL_FIELDS) {
     const variants = new Set(profiles.flatMap(p=>p.fields[field] || []));
-    if (variants.size > 1) return {state:'conflicting_profiles'};
+    if (variants.size > 1) {
+      if (FIELDS.includes(field)) return {state:'conflicting_profiles'};
+      continue; // Ambiguous supplemental contact is never selected.
+    }
     if (variants.size) values[field] = [...variants][0];
   }
   for (const field of ['phone','address','representative']) {
@@ -102,7 +105,7 @@ function draft(review, entries) {
       if (!value) continue;
       const printed = entry.printed[field];
       const sources = entry.profiles.filter(p=>(p.fields[field] || []).includes(value)).map(p=>({
-        url:p.url, checked_at:p.checked_at, claim:`未承認候補 ${slot.advertiser} / ${field} = ${value}`
+        url:p.url, checked_at:p.checked_at, claim:`未承認候補 ${slot.advertiser} / ${field==='fax'?'FAX':field==='url'?'URL':field} = ${value}`
       }));
       if (assessment.state==='possible_name_error') {
         for (const contact of ['address','phone']) for (const p of entry.profiles) {
@@ -111,7 +114,7 @@ function draft(review, entries) {
         }
       }
       Object.assign(check,{status:'insufficient_evidence',sources});
-      if (!printed || !slot.original_text.includes(printed) || unscopedMultiTarget(slot,field,check.target_id) || partialFieldValue(slot,field,printed) || displayIdentityMismatch(slot,field,printed,value) || officeContextMismatch(slot,field,printed,value,sources)) continue;
+      if (!printed || (field==='fax' && !faxValueIn(slot.original_text,printed)) || !slot.original_text.includes(printed) || unscopedMultiTarget(slot,field,check.target_id) || partialFieldValue(slot,field,printed) || displayIdentityMismatch(slot,field,printed,value) || officeContextMismatch(slot,field,printed,value,sources)) continue;
       check.printed_value = printed;
       if (compareField(field,printed,value) !== 'discrepancy') continue;
       report.items.push({category:field,slot_id:slot.slot_id,page:slot.page,bbox:slot.bbox,

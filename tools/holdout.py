@@ -24,8 +24,9 @@ else:
 ROOT = Path(__file__).resolve().parents[1]
 WORDS = ('青雲', '白鳥', '春風', '若葉', '夕空', '白雲', '風車', '水玉',
          '山川', '明月', '北山', '松林', '桜山', '銀河', '緑野', '花園',
-         '星空', '晴海', '朝日', '紅葉', '川辺', '東雲', '森丘', '小鳥')
-FIELDS = ('company_name', 'representative', 'title', 'address', 'phone')
+         '星空', '晴海', '朝日', '紅葉', '川辺', '東雲', '森丘', '小鳥',
+         '雪原', '月影', '森風', '水音', '青葉', '夕凪', '金星', '秋月')
+FIELDS = ('company_name', 'representative', 'title', 'address', 'phone', 'fax', 'url')
 
 
 def write_json(path, value):
@@ -57,7 +58,8 @@ def generate(root, seed=None):
             tail = rng.randint(1000, 8999)
             official = dict(company_name=company, representative='青木一郎',
                             title='代表取締役社長', address=f'架空市緑町{n}丁目12番3号',
-                            phone=f'099-123-{tail}')
+                            phone=f'099-123-{tail}', fax=f'099-456-{tail}',
+                            url=f'https://f{i}.invalid/Home')
             printed = dict(official)
             # Non-errors intentionally use conventional alternate address and
             # telephone formatting. The answer key never calls the comparator.
@@ -74,6 +76,12 @@ def generate(root, seed=None):
                 printed[field] = f'架空市緑町{n+1}-12-3'
             elif field == 'phone':
                 printed[field] = f'099-123-{tail+1}'
+            if field == 'fax':
+                printed[field] = f'099-456-{tail+1}'
+            elif field == 'url':
+                printed[field] = official[field].replace('/Home', '/home')
+            elif rng.randrange(2):
+                printed['fax'] = official['fax'].replace('-', '－')
             # Exercise separately printed building/floor lines on all cases.
             # Alternate between a street error and a floor-only error to ensure
             # the shortened street cannot hide a seeded building discrepancy.
@@ -91,16 +99,16 @@ def generate(root, seed=None):
             address_line = printed['address'] if field == 'address' or rng.randrange(2) else '住所 '+printed['address']
             phone_line = printed['phone'] if field == 'phone' or rng.randrange(2) else '電話（代表） '+printed['phone']
             lines = [printed['company_name'], printed['title']+' '+printed['representative'],
-                     *address_line.splitlines(), phone_line, '合成検証専用']
+                     *address_line.splitlines(), phone_line, 'FAX '+printed['fax'], 'URL '+printed['url'], '合成検証専用']
             for j,line in enumerate(lines):
-                page.insert_text((x+12,y+32+j*35), line, fontname='japan', fontsize=15 if j==0 else 12)
+                page.insert_text((x+12,y+25+j*25), line, fontname='japan', fontsize=15 if j==0 else 12)
             url = f'https://fixture-{i}.invalid/company'
             # Simulated search results are a separate input (not the answer key).
             # A name typo may still receive the plausible official-site lead.
             file = f'{i}.html'
             catalog[printed['company_name']] = [url,file]
             rows = [('会社名',official['company_name']),('代表者',official['title']+' '+official['representative']),
-                    ('本社所在地',official['address']),('電話番号',official['phone'])]
+                    ('本社所在地',official['address']),('電話番号',official['phone']),('FAX番号',official['fax']),('URL',official['url'])]
             (pages/file).write_text('<table>'+''.join(f'<tr><th>{k}</th><td>{html.escape(v)}</td></tr>' for k,v in rows)+'</table>',encoding='utf8')
             errors = [dict(field=field,original=printed[field],suggestion=official[field])] if field else []
             ads.append(dict(page=i//4+1,bbox=list(rect),advertiser=printed['company_name'],text='\n'.join(lines),errors=errors))
