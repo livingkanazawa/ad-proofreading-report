@@ -149,8 +149,11 @@ def flag_cross_region_native_urls(candidates):
                 re.finditer(r'https?://[A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)+',text,re.I)}
     native = {c['slot_id']:hosts('\n'.join(line['text'] for line in c['lines']))
               for c in candidates}
-    visible = {c['slot_id']:hosts(c.get('ocr_text','')+'\n'+c.get('vertical_ocr_text',''))
-               for c in candidates}
+    def image_readings(c):
+        return '\n'.join([c.get('ocr_text',''),c.get('vertical_ocr_text','')] +
+                          [line for key in ('detail_ocr','retry_ocr')
+                           for line in c.get(key,{}).get('lines',[])])
+    visible = {c['slot_id']:hosts(image_readings(c)) for c in candidates}
     warnings = []
     for c in candidates:
         sid = c['slot_id']

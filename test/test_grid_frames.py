@@ -58,3 +58,11 @@ class NativeImageConflictTests(unittest.TestCase):
                  'ocr_text':own_ocr,'flags':[]}
             b = {'slot_id':'B','lines':[],'ocr_text':'https://one.invalid','flags':[]}
             self.assertEqual(flag_cross_region_native_urls([a,b]),[])
+
+    def test_high_resolution_retry_is_checked_independently(self):
+        from tools.pdf_inventory import flag_cross_region_native_urls
+        a = {'slot_id':'A','lines':[{'text':'https://one.invalid https://two.invalid'}],
+             'ocr_text':'http 8:7//one.invalid','detail_ocr':{'lines':['https://one.invalid']},'flags':[]}
+        b = {'slot_id':'B','lines':[],'ocr_text':'https:/two.invalid',
+             'retry_ocr':{'lines':['https://two.invalid']},'flags':[]}
+        self.assertEqual(flag_cross_region_native_urls([a,b])[0]['host'],'two.invalid')
