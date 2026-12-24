@@ -101,7 +101,7 @@ def generate(root, seed=None):
             lines = [printed['company_name'], printed['title']+' '+printed['representative'],
                      *address_line.splitlines(), phone_line, 'FAX '+printed['fax'], 'URL '+printed['url'], '合成検証専用']
             for j,line in enumerate(lines):
-                page.insert_text((x+12,y+25+j*25), line, fontname='japan', fontsize=15 if j==0 else 12)
+                page.insert_text((x+12,y+25+j*25), line, fontname='japan', fontsize=15 if j==0 else 9 if line.startswith('URL ') else 12)
             url = f'https://fixture-{i}.invalid/company'
             # Simulated search results are a separate input (not the answer key).
             # A name typo may still receive the plausible official-site lead.

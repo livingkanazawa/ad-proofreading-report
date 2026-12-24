@@ -19,6 +19,7 @@ class HoldoutTests(unittest.TestCase):
             frozen = root/'frozen.json'
             digest = predict(root/'materials',frozen)
             result = evaluate(frozen,digest,key)
+            print('Fresh synthetic holdout:', json.dumps(result, ensure_ascii=False))
             self.assertEqual((result['matched'],result['ads'],result['extra_slots']),(30,30,0))
             self.assertEqual(result['expected'],{f:3 for f in ('company_name','representative','title','address','phone','fax','url')})
             self.assertEqual(result['hits'],result['expected'])
@@ -26,6 +27,5 @@ class HoldoutTests(unittest.TestCase):
             self.assertEqual(result['unknown_advertiser_rate'],1)  # No identity was approved.
             # A perfect detection score is not a completed proofreading audit.
             report = json.loads(frozen.read_text())['report']
-            print('Fresh synthetic holdout:', json.dumps(result, ensure_ascii=False))
             self.assertFalse(report['audit_v4']['complete'])
             self.assertTrue(all(c['status']!='verified' for c in report['verificationChecks']))
