@@ -5,6 +5,7 @@
   "description": "広告校閲結果を表示・印刷するアプリ",
   "scripts": {
     "check:staging": "node v4/staging.js",
+    "check:production": "node v4/runtime-config.js",
     "start": "node server.js",
     "test": "node --test test/*.test.js"
   },

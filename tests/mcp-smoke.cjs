@@ -5,8 +5,25 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const jose = require('jose');
 const originalLoad = Module._load;
-const fixture = require('../test/fixtures/staging.cjs');
+// Exercise the same HTTP and MCP stack in two isolated subprocesses.
+const { spawnSync } = require('node:child_process');
+const mode = process.argv[2];
+if (!mode) {
+  for (const envMode of ['staging','production']) {
+    const child = spawnSync(process.execPath,[__filename,envMode],{
+      stdio:'inherit', env:{PATH:process.env.PATH || '', NODE_ENV:'test'}, timeout:30000
+    });
+    if (child.status !== 0) process.exit(child.status || 1);
+  }
+  process.exit(0);
+}
+assert.ok(['staging','production'].includes(mode));
+const stagingFixture = require('../test/fixtures/staging.cjs');
+const productionFixture = require('../test/fixtures/production.cjs');
+const fixture = mode === 'production' ? productionFixture : stagingFixture;
+const other = mode === 'production' ? stagingFixture : productionFixture;
 const {fingerprint} = require('../v4/staging');
+const {productionFingerprint} = require('../v4/runtime-config');
 const user = fixture.MCP_ALLOWED_USER_ID;
 const base = fixture.MCP_BASE_URL;
 const issuer = fixture.SUPABASE_URL + '/auth/v1';
@@ -21,7 +38,9 @@ async function run() {
     assert.equal(url.href, issuer+'/.well-known/jwks.json');
     return localJwks;
   } }; return originalLoad.call(this, name, ...args); };
-  Object.assign(process.env,fixture,{ STAGING_APPROVED_SHA256:fingerprint(fixture), RENDER_EXTERNAL_URL:base });
+  Object.assign(process.env,fixture,mode === 'production'
+    ? {PRODUCTION_APPROVED_SHA256:productionFingerprint(fixture)}
+    : {STAGING_APPROVED_SHA256:fingerprint(fixture),RENDER_EXTERNAL_URL:base});
   global.fetch = async (url, options) => {
     if (String(url) === fixture.SUPABASE_URL+'/auth/v1/user') {
       assert.equal(options.redirect,'error');
@@ -86,6 +105,19 @@ async function run() {
         assert.equal(rejected.status,401);
         assert.match(rejected.headers.get('www-authenticate'),/invalid_token/);
       }
+    }
+    // A token from the other environment is refused even with the same mock
+    // signing key. Verify each claim separately as well as the combined token.
+    for (const opts of [
+      {issuer:other.SUPABASE_URL+'/auth/v1'},
+      {aud:other.MCP_BASE_URL+'/mcp'},
+      {sub:other.MCP_ALLOWED_USER_ID},
+      {client:other.MCP_ALLOWED_CLIENT_ID},
+      {issuer:other.SUPABASE_URL+'/auth/v1',aud:other.MCP_BASE_URL+'/mcp',
+        sub:other.MCP_ALLOWED_USER_ID,client:other.MCP_ALLOWED_CLIENT_ID}
+    ]) {
+      const foreign=await call(await token(opts),review);
+      assert.equal(foreign.status,401);
     }
     const denied = await (await anonCall(review)).json();
     assert.equal(denied.result.isError,true);
@@ -153,7 +185,19 @@ async function run() {
     r=await fetch(endpoint+'/reports/'+body.result.structuredContent.id);
     assert.match(await r.text(),/vendor\/supabase\.js/);
     r=await fetch(endpoint+'/api/reports',{method:'POST',headers:{'content-type':'application/json',authorization:'Bearer '+fixture.REPORT_API_KEY},body:JSON.stringify({items:[]})}); assert.equal(r.status,201);
-    console.log('OK: real MCP SDK tools/list and tools/call, JWT signature/audience/expiry/user, REST save/get, auth routes');
+    // Simulate an existing company report written by the old application.
+    // Its legacy payload must be readable byte-for-value without a migration,
+    // audit rewriting, duplicate insert or change to the report ID.
+    const legacyId='22222222-3333-4444-8555-666666666666';
+    const legacy={projectName:'Synthetic old report',items:[{category:'表記',problem:'確認'}],finalVerdict:'掲載可'};
+    records.set(legacyId,structuredClone(legacy)); // test-only setup
+    const legacyPath=endpoint+'/api/reports/'+legacyId;
+    const count=records.size;
+    r=await fetch(legacyPath); assert.equal(r.status,401);
+    r=await fetch(legacyPath,{headers:{authorization:'Bearer viewer.test.token'}});
+    assert.equal(r.status,200); assert.deepEqual(await r.json(),legacy);
+    assert.deepEqual(records.get(legacyId),legacy); assert.equal(records.size,count);
+    console.log('OK ('+mode+'): MCP, JWT isolation, REST save/get, legacy read, auth routes');
   } finally { server.close(); }
   const script=fs.readFileSync('public/auth.js','utf8'); const elements={}; const element=id=>elements[id] ||= {hidden:true,textContent:'',addEventListener(){}}; let redirected='';
   const ctx={document:{getElementById:element},location:{pathname:'/oauth/consent',search:'?authorization_id=sample-123',replace:x=>{redirected=x}},URLSearchParams,fetch:async()=>({ok:true,json:async()=>({url:fixture.SUPABASE_URL,publishableKey:fixture.SUPABASE_PUBLISHABLE_KEY})}),window:{supabase:{createClient:()=>({auth:{getSession:async()=>({data:{session:null}})}})}}};

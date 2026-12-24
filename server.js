@@ -2,7 +2,7 @@
 const express = require('express');
 const path = require('path');
 const crypto = require('crypto');
-const config = require('./v4/staging').startup(process.env);
+const config = require('./v4/runtime-config').startup(process.env);
 const app = express();
 const { attachCoverageAudit } = require('./v4/coverage-audit');
 const { createReportReadGuard } = require('./v4/report-access');
